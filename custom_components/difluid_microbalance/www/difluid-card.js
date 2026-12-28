@@ -666,6 +666,7 @@ class DifluidCard extends HTMLElement {
     label.textContent = this._stateName(id);
     row.append(icon, label);
 
+    const entry = { id, kind: domain, icon, control: null, row, editing: false };
     let control;
     if (domain === "button") {
       control = document.createElement("button");
@@ -704,18 +705,22 @@ class DifluidCard extends HTMLElement {
       control = document.createElement("input");
       control.type = "number";
       control.className = "df-number value";
+      control.inputMode = "decimal";
       control.min = st.attributes.min;
       control.max = st.attributes.max;
       control.step = st.attributes.step || 1;
-      control.addEventListener("change", () =>
-        this._hass.callService("number", "set_value", {
-          entity_id: id,
-          value: Number(control.value),
-        })
-      );
+      control.addEventListener("focus", () => { entry.editing = true; });
+      control.addEventListener("blur", () => { entry.editing = false; });
+      control.addEventListener("change", () => {
+        if (control.value === "") return;
+        const value = Number(control.value);
+        if (!Number.isFinite(value)) return;
+        this._hass.callService("number", "set_value", { entity_id: id, value });
+      });
     }
     if (control) row.appendChild(control);
-    this._rows.push({ id, kind: domain, icon, control, row });
+    entry.control = control;
+    this._rows.push(entry);
     return row;
   }
 
@@ -743,8 +748,7 @@ class DifluidCard extends HTMLElement {
         if (available && document.activeElement !== r.control && r.control.value !== st.state)
           r.control.value = st.state;
       } else if (r.kind === "number" && r.control) {
-        if (available && document.activeElement !== r.control)
-          r.control.value = st.state;
+        if (available && !r.editing) r.control.value = st.state;
       }
     }
   }

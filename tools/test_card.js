@@ -1237,5 +1237,106 @@ check(
   ["espresso", "filter"]
 );
 
+// ── hand-typed number inputs ───────────────────────────────────────────────
+// Measured Yield is a number box, and typing into it used to lose digits: the card
+// reset the input to the entity state on every hass update, and in Lovelace's shadow
+// DOM `document.activeElement` never equals the input, so the guard did nothing.
+console.log("\ndifluid-card — hand-typed numbers\n");
+
+check(
+  "a number control marks itself as editing while focused and commits on change",
+  (() => {
+    const listeners = {};
+    const input = {
+      addEventListener(event, fn) {
+        (listeners[event] ||= []).push(fn);
+      },
+    };
+    const element = () => ({ append() {}, appendChild() {} });
+    const fakeDocument = {
+      createElement: (tag) => (tag === "input" ? input : element()),
+    };
+    const controlRowFn = loadMethod("_controlRow(id)", { document: fakeDocument });
+    const calls = [];
+    const card = {
+      _hass: {
+        states: {
+          "number.brew_detector_measured_yield": {
+            attributes: { min: 0, max: 600, step: 0.1 },
+          },
+        },
+        callService(domain, service, data) {
+          calls.push([domain, service, data]);
+        },
+      },
+      _stateName: () => "Measured Yield",
+      _rows: [],
+    };
+    controlRowFn.call(card, "number.brew_detector_measured_yield");
+    const entry = card._rows[0];
+    const fire = (event) => (listeners[event] || []).forEach((fn) => fn());
+    input.value = "";
+    fire("change");
+    input.value = "215";
+    fire("focus");
+    const focused = entry.editing;
+    fire("change");
+    fire("blur");
+    return [
+      input.type, input.inputMode, input.step,
+      focused, entry.editing, calls,
+    ];
+  })(),
+  [
+    "number", "decimal", 0.1,
+    true, false,
+    [["number", "set_value", {
+      entity_id: "number.brew_detector_measured_yield",
+      value: 215,
+    }]],
+  ]
+);
+
+check(
+  "an in-progress number is not overwritten by incoming hass updates",
+  (() => {
+    const updateFn = loadMethod("_update()");
+    const icon = {
+      attrs: {},
+      getAttribute(key) { return this.attrs[key] || null; },
+      setAttribute(key, value) { this.attrs[key] = value; },
+    };
+    const control = { value: "21.5", disabled: false };
+    const card = {
+      _built: true,
+      _rows: [{
+        id: "number.brew_detector_measured_yield",
+        kind: "number",
+        icon,
+        control,
+        row: { style: { opacity: "" } },
+        editing: true,
+      }],
+      _hass: {
+        states: {
+          "number.brew_detector_measured_yield": {
+            state: "10.0",
+            attributes: { icon: "mdi:cup-outline" },
+          },
+        },
+        entities: {},
+      },
+      _formatState: (st) => st.state,
+      _domainIcon: () => "mdi:cup-outline",
+    };
+    updateFn.call(card);
+    const whileEditing = control.value;
+    card._rows[0].editing = false;
+    updateFn.call(card);
+    return [whileEditing, control.value];
+  })(),
+  ["21.5", "10.0"]
+);
+
 console.log(ok ? "\nOK" : "\nFAILED");
 process.exit(ok ? 0 : 1);
