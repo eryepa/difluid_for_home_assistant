@@ -721,14 +721,18 @@ check(
   (() => {
     const filterFrame = h.controlFrame([{ ext: 20, tds: 1.35, ratio: 15 }]);
     const espressoFrame = h.controlFrame([ESPRESSO_POINT]);
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const b = filterFrame.box;
     return [
-      filterFrame.box[0] === h.CONTROL_FRAMES.filter.box[0],
-      filterFrame.box[1] === h.CONTROL_FRAMES.filter.box[1],
+      near((b[0] + b[1]) / 2, (filterFrame.x0 + filterFrame.x1) / 2) &&
+        near((b[2] + b[3]) / 2, (filterFrame.y0 + filterFrame.y1) / 2),
+      near(b[1] - b[0], (filterFrame.x1 - filterFrame.x0) / 3),
+      near(b[3] - b[2], (filterFrame.y1 - filterFrame.y0) / 3),
       filterFrame.y1 < 2,
       espressoFrame.y1 > 10,
     ];
   })(),
-  [true, true, true, true]
+  [true, true, true, true, true]
 );
 
 check(
@@ -741,11 +745,15 @@ check(
     ];
     const shown = h.kindPoints(mixed);
     const frame = h.controlFrame(shown);
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const b = frame.box;
     return [
       shown.length,
       shown.every((p) => p.kind === "filter"),
-      frame.box[0] === h.CONTROL_FRAMES.filter.box[0],
-      frame.box[1] === h.CONTROL_FRAMES.filter.box[1],
+      near((b[0] + b[1]) / 2, (frame.x0 + frame.x1) / 2) &&
+        near((b[2] + b[3]) / 2, (frame.y0 + frame.y1) / 2),
+      near(b[1] - b[0], (frame.x1 - frame.x0) / 3) &&
+        near(b[3] - b[2], (frame.y1 - frame.y0) / 3),
       frame.y1 < h.CONTROL_FRAMES.espresso.box[2],
       frame.x1 >= Math.max(...shown.map((p) => p.ext)),
       h.kindPoints(mixed.slice(0, 2)).length,
@@ -805,6 +813,8 @@ for (const [label, point, r] of [
         near(fx / fy, r),
         near(bx, fx) && near(by, fy),
         near(bx / by, r),
+        near(f.box[1] - f.box[0], (f.x1 - f.x0) / 3),
+        near(f.box[3] - f.box[2], (f.y1 - f.y0) / 3),
         f.ratios[2] === r,
         point.ext >= f.x0 && point.ext <= f.x1 &&
           point.tds >= f.y0 && point.tds <= f.y1,
@@ -813,7 +823,7 @@ for (const [label, point, r] of [
           near(seg.to.ext, f.x1) && near(seg.to.tds, f.y1),
       ];
     })(),
-    [true, true, true, true, true, true, true, true, true]
+    [true, true, true, true, true, true, true, true, true, true, true]
   );
 }
 

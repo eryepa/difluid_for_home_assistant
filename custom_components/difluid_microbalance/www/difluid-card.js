@@ -226,13 +226,9 @@ const controlFrame = (points, override) => {
     return base;
   }
 
-  const [bx0, bx1, by0, by1] = base.box;
+  const [bx0, bx1] = base.box;
   const cx = (bx0 + bx1) / 2;
   const cy = cx / r;
-  const baseCy = (by0 + by1) / 2;
-  const baseHalf = (by1 - by0) / 2;
-  const halfY = cy * baseHalf / baseCy;
-  const box = [bx0, bx1, cy - halfY, cy + halfY];
 
   let minX = Math.min(bx0, bx1);
   let maxX = Math.max(bx0, bx1);
@@ -246,11 +242,19 @@ const controlFrame = (points, override) => {
   const half = Math.max(6, (cx - minX) + margin, (maxX - cx) + margin);
   const x0 = cx - half;
   const x1 = cx + half;
+  const y0 = x0 / r;
+  const y1 = x1 / r;
+  const box = [
+    cx - (x1 - x0) / 6,
+    cx + (x1 - x0) / 6,
+    cy - (y1 - y0) / 6,
+    cy + (y1 - y0) / 6,
+  ];
   return {
     x0,
     x1,
-    y0: x0 / r,
-    y1: x1 / r,
+    y0,
+    y1,
     box,
     ratios: CONTROL_RATIO_SPREAD.map((k) => k * r),
   };
