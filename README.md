@@ -13,6 +13,8 @@
 
 Связь полностью **локальная**, через BLE. Работает через **ESPHome Bluetooth Proxy** — весы можно держать далеко от сервера HA.
 
+> **В разработке**: распознавание фильтр-кофе (pour-over). Детектор пока рассчитан на эспрессо.
+
 > **Примечание**: новые прошивки шифруют BLE-трафик. Интеграция выполняет облачный handshake DiFluid автоматически — лицензионный ключ не нужен.
 
 ---
@@ -86,6 +88,8 @@
 ### Microbalance — автоопределение дозы и пролива
 
 Интеграция сама распознаёт на потоке веса, когда ты взвесил зёрна и когда налил чашку, — вводить эти числа руками не нужно.
+
+> **В разработке**: распознавание фильтр-кофе (pour-over). Сейчас детектор рассчитан на эспрессо.
 
 | Объект | Описание |
 |---|---|
@@ -262,6 +266,8 @@ All communication is **fully local** via BLE. Works with an **ESPHome Bluetooth 
 
 > **Note**: newer firmware encrypts BLE traffic. The integration handles the DiFluid cloud handshake automatically — no license key required.
 
+> **Work in progress**: filter-coffee (pour-over) detection. The detector currently targets espresso.
+
 ---
 
 ## Features
@@ -333,6 +339,8 @@ Display order: Weight → Flow Rate → Timer → Device Status → Battery.
 ### Microbalance — automatic dose and yield detection
 
 The integration works out from the weight stream when you weighed beans and when you pulled a shot, so neither number has to be typed in.
+
+> **Work in progress**: filter-coffee (pour-over) detection. The detector currently targets espresso.
 
 | Entity | Description |
 |---|---|
