@@ -1244,7 +1244,7 @@ check(
 console.log("\ndifluid-card — hand-typed numbers\n");
 
 check(
-  "a number control marks itself as editing while focused and commits on change",
+  "a number control debounces input and commits once on change or blur",
   (() => {
     const listeners = {};
     const input = {
@@ -1256,7 +1256,24 @@ check(
     const fakeDocument = {
       createElement: (tag) => (tag === "input" ? input : element()),
     };
-    const controlRowFn = loadMethod("_controlRow(id)", { document: fakeDocument });
+    let nextTimer = 0;
+    const timers = new Map();
+    const fakeSetTimeout = (fn) => {
+      const id = ++nextTimer;
+      timers.set(id, fn);
+      return id;
+    };
+    const fakeClearTimeout = (id) => { timers.delete(id); };
+    const flush = () => {
+      const pending = [...timers.values()];
+      timers.clear();
+      pending.forEach((fn) => fn());
+    };
+    const controlRowFn = loadMethod("_controlRow(id)", {
+      document: fakeDocument,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+    });
     const calls = [];
     const card = {
       _hass: {
@@ -1275,26 +1292,76 @@ check(
     controlRowFn.call(card, "number.brew_detector_measured_yield");
     const entry = card._rows[0];
     const fire = (event) => (listeners[event] || []).forEach((fn) => fn());
-    input.value = "";
+    const setValue = (value) => { input.value = value; };
+
+    // Empty box and a stray change: nothing to send.
+    setValue("");
     fire("change");
-    input.value = "215";
+    const afterEmpty = calls.length;
+
+    setValue("2");
     fire("focus");
     const focused = entry.editing;
+
+    // Typing schedules, a second keystroke reschedules and drops the first timer.
+    fire("input");
+    setValue("21");
+    fire("input");
+    const pendingBeforeFlush = timers.size;
+    flush();
+    const afterFlush = calls.length;
+
+    // The change that follows the timer must not send twice.
     fire("change");
+    const afterChange = calls.length;
+
+    // A blur flushes immediately and clears the editing flag.
+    setValue("215");
+    fire("input");
+    const pendingBeforeBlur = timers.size;
     fire("blur");
-    return [
-      input.type, input.inputMode, input.step,
-      focused, entry.editing, calls,
-    ];
+    const blurred = entry.editing;
+    const pendingAfterBlur = timers.size;
+    const yield215 = calls.filter(
+      ([d, s, data]) => d === "number" && s === "set_value" && data.value === 215
+    ).length;
+
+    return {
+      input: [input.type, input.inputMode, input.step],
+      focused,
+      afterEmpty,
+      pendingBeforeFlush,
+      afterFlush,
+      afterChange,
+      pendingBeforeBlur,
+      blurred,
+      pendingAfterBlur,
+      yield215,
+      calls,
+    };
   })(),
-  [
-    "number", "decimal", 0.1,
-    true, false,
-    [["number", "set_value", {
-      entity_id: "number.brew_detector_measured_yield",
-      value: 215,
-    }]],
-  ]
+  {
+    input: ["number", "decimal", 0.1],
+    focused: true,
+    afterEmpty: 0,
+    pendingBeforeFlush: 1,
+    afterFlush: 1,
+    afterChange: 1,
+    pendingBeforeBlur: 1,
+    blurred: false,
+    pendingAfterBlur: 0,
+    yield215: 1,
+    calls: [
+      ["number", "set_value", {
+        entity_id: "number.brew_detector_measured_yield",
+        value: 21,
+      }],
+      ["number", "set_value", {
+        entity_id: "number.brew_detector_measured_yield",
+        value: 215,
+      }],
+    ],
+  }
 );
 
 check(

@@ -709,13 +709,28 @@ class DifluidCard extends HTMLElement {
       control.min = st.attributes.min;
       control.max = st.attributes.max;
       control.step = st.attributes.step || 1;
-      control.addEventListener("focus", () => { entry.editing = true; });
-      control.addEventListener("blur", () => { entry.editing = false; });
-      control.addEventListener("change", () => {
+      let timer = null;
+      let dirty = false;
+      const commit = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (!dirty) return;
+        dirty = false;
         if (control.value === "") return;
         const value = Number(control.value);
         if (!Number.isFinite(value)) return;
         this._hass.callService("number", "set_value", { entity_id: id, value });
+      };
+      const schedule = () => {
+        dirty = true;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(commit, 300);
+      };
+      control.addEventListener("focus", () => { entry.editing = true; });
+      control.addEventListener("input", schedule);
+      control.addEventListener("change", commit);
+      control.addEventListener("blur", () => {
+        entry.editing = false;
+        commit();
       });
     }
     if (control) row.appendChild(control);
