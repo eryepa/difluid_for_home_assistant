@@ -718,11 +718,17 @@ check(
 // row, so the frame is chosen by the coffee rather than configured.
 check(
   "a filter brew switches the frame instead of vanishing off the bottom",
-  [
-    h.controlFrame([{ ext: 20, tds: 1.35, ratio: 15 }]).y1,
-    h.controlFrame([ESPRESSO_POINT]).y1,
-  ],
-  [h.CONTROL_FRAMES.filter.y1, esp.y1]
+  (() => {
+    const filterFrame = h.controlFrame([{ ext: 20, tds: 1.35, ratio: 15 }]);
+    const espressoFrame = h.controlFrame([ESPRESSO_POINT]);
+    return [
+      filterFrame.box[0] === h.CONTROL_FRAMES.filter.box[0],
+      filterFrame.box[1] === h.CONTROL_FRAMES.filter.box[1],
+      filterFrame.y1 < 2,
+      espressoFrame.y1 > 10,
+    ];
+  })(),
+  [true, true, true, true]
 );
 
 check(
@@ -738,12 +744,14 @@ check(
     return [
       shown.length,
       shown.every((p) => p.kind === "filter"),
-      frame.y1,
-      frame.x1,
+      frame.box[0] === h.CONTROL_FRAMES.filter.box[0],
+      frame.box[1] === h.CONTROL_FRAMES.filter.box[1],
+      frame.y1 < h.CONTROL_FRAMES.espresso.box[2],
+      frame.x1 >= Math.max(...shown.map((p) => p.ext)),
       h.kindPoints(mixed.slice(0, 2)).length,
     ];
   })(),
-  [2, true, h.CONTROL_FRAMES.filter.y1, esp.x1, 1]
+  [2, true, true, true, true, true, 1]
 );
 
 check(
@@ -772,6 +780,84 @@ check(
     return [f.box, f.x0, f.x1];
   })(),
   [[19, 21, 9, 11], 14, 26]
+);
+
+// The chart is rebuilt around the current brew's ratio: the sweetspot stays at the
+// centre, the frame is symmetric about it and that ratio's diagonal runs from the
+// bottom-left corner to the top-right, wherever the brew happened to land.
+for (const [label, point, r] of [
+  ["a short filter brew", { ext: 2.2, tds: 0.66, ratio: 50 / 15, kind: "filter" }, 50 / 15],
+  ["the real long filter brew", { ext: 9.46, tds: 0.66, ratio: 215 / 15, kind: "filter" }, 215 / 15],
+]) {
+  check(
+    `${label} is centred on its own ratio diagonal`,
+    (() => {
+      const f = h.controlFrame([point]);
+      const near = (a, b) => Math.abs(a - b) < 1e-6;
+      const bx = (f.box[0] + f.box[1]) / 2;
+      const by = (f.box[2] + f.box[3]) / 2;
+      const fx = (f.x0 + f.x1) / 2;
+      const fy = (f.y0 + f.y1) / 2;
+      const seg = h.ratioSegment(f.ratios[2], f);
+      return [
+        near(f.x0 / f.y0, r),
+        near(f.x1 / f.y1, r),
+        near(fx / fy, r),
+        near(bx, fx) && near(by, fy),
+        near(bx / by, r),
+        f.ratios[2] === r,
+        point.ext >= f.x0 && point.ext <= f.x1 &&
+          point.tds >= f.y0 && point.tds <= f.y1,
+        near(point.ext / point.tds, r),
+        seg !== null && near(seg.from.ext, f.x0) && near(seg.from.tds, f.y0) &&
+          near(seg.to.ext, f.x1) && near(seg.to.tds, f.y1),
+      ];
+    })(),
+    [true, true, true, true, true, true, true, true, true]
+  );
+}
+
+// Every point has to fit both ways: its extraction inside x0..x1, and its TDS inside
+// y0..y1, which means the frame must account for the x = tds * r it occupies at its
+// own height.  The diagonal and the sweetspot stay those of the newest point.
+check(
+  "a second brew off the diagonal is still inside a frame centred on the newest ratio",
+  (() => {
+    const current = { ext: 2.2, tds: 0.66, ratio: 50 / 15, kind: "filter" };
+    const other = { ext: 20, tds: 1.4, ratio: 14.29, kind: "filter" };
+    const f = h.controlFrame([other, current]);
+    const r = current.ratio;
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const inside = (p) =>
+      p.ext >= f.x0 && p.ext <= f.x1 && p.tds >= f.y0 && p.tds <= f.y1;
+    const fx = (f.x0 + f.x1) / 2;
+    const fy = (f.y0 + f.y1) / 2;
+    const bx = (f.box[0] + f.box[1]) / 2;
+    const by = (f.box[2] + f.box[3]) / 2;
+    return [
+      inside(current),
+      inside(other),
+      near(fx / fy, r),
+      near(bx, fx) && near(by, fy) && near(bx / by, r),
+      f.ratios[2] === r,
+    ];
+  })(),
+  [true, true, true, true, true]
+);
+
+// A high-TDS point can sit inside the x range and still be above y1 unless its
+// tds * r is counted too.
+check(
+  "a point high above the diagonal widens the frame in y as well as x",
+  (() => {
+    const offDiagonal = { ext: 20, tds: 14, ratio: 20 / 14, kind: "espresso" };
+    const f = h.controlFrame([offDiagonal, ESPRESSO_POINT]);
+    return [
+      offDiagonal.ext >= f.x0 && offDiagonal.ext <= f.x1,
+      offDiagonal.tds >= f.y0 && offDiagonal.tds <= f.y1,
+    ];
+  })(),
+  [true, true]
 );
 
 // ── the legend under the chart ───────────────────────────────────────────────────

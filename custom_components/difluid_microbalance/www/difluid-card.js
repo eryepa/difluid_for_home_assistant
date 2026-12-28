@@ -175,26 +175,85 @@ const kindPoints = (points) => {
   return points.filter((p) => pointKind(p) === kind);
 };
 
+const CONTROL_RATIO_SPREAD = [0.75, 0.875, 1, 1.125, 1.25];
+
 /**
  * The frame to draw, widened if need be so that no measured brew falls off it.
  *
- * A point outside the axes is the one worth seeing — it is the shot that went wrong —
- * so the frame gives way rather than the data.
+ * The chart is centred on the ratio of the current brew: the sweetspot sits at the
+ * centre, the diagonal of that ratio runs corner to corner through it, and the frame
+ * grows symmetrically so the coffee point is always on the chart as well.  A point
+ * outside the axes is the one worth seeing — it is the shot that went wrong — so the
+ * frame gives way rather than the data.
  */
 const controlFrame = (points, override) => {
   const last = points.length ? points[points.length - 1] : null;
   const base = { ...(last && pointKind(last) === "filter"
     ? CONTROL_FRAMES.filter
     : CONTROL_FRAMES.espresso) };
-  if (override && override.length === 4) base.box = override.slice();
+  if (override && override.length === 4) {
+    base.box = override.slice();
+    for (const p of points) {
+      if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
+      base.x0 = Math.min(base.x0, Math.floor(p.ext - 1));
+      base.x1 = Math.max(base.x1, Math.ceil(p.ext + 1));
+      base.y0 = Math.min(base.y0, p.tds - (base.y1 - base.y0) * 0.08);
+      base.y1 = Math.max(base.y1, p.tds + (base.y1 - base.y0) * 0.08);
+    }
+    return base;
+  }
+
+  let r = null;
+  for (let i = points.length - 1; i >= 0 && r === null; i--) {
+    const p = points[i];
+    if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
+    if (Number.isFinite(p.ratio) && p.ratio > 0) {
+      r = p.ratio;
+    } else if (p.tds > 0) {
+      const q = p.ext / p.tds;
+      if (Number.isFinite(q) && q > 0) r = q;
+    }
+  }
+
+  if (r === null) {
+    for (const p of points) {
+      if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
+      base.x0 = Math.min(base.x0, Math.floor(p.ext - 1));
+      base.x1 = Math.max(base.x1, Math.ceil(p.ext + 1));
+      base.y0 = Math.min(base.y0, p.tds - (base.y1 - base.y0) * 0.08);
+      base.y1 = Math.max(base.y1, p.tds + (base.y1 - base.y0) * 0.08);
+    }
+    return base;
+  }
+
+  const [bx0, bx1, by0, by1] = base.box;
+  const cx = (bx0 + bx1) / 2;
+  const cy = cx / r;
+  const baseCy = (by0 + by1) / 2;
+  const baseHalf = (by1 - by0) / 2;
+  const halfY = cy * baseHalf / baseCy;
+  const box = [bx0, bx1, cy - halfY, cy + halfY];
+
+  let minX = Math.min(bx0, bx1);
+  let maxX = Math.max(bx0, bx1);
   for (const p of points) {
     if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
-    base.x0 = Math.min(base.x0, Math.floor(p.ext - 1));
-    base.x1 = Math.max(base.x1, Math.ceil(p.ext + 1));
-    base.y0 = Math.min(base.y0, p.tds - (base.y1 - base.y0) * 0.08);
-    base.y1 = Math.max(base.y1, p.tds + (base.y1 - base.y0) * 0.08);
+    const reflectedX = p.tds * r;
+    minX = Math.min(minX, p.ext, reflectedX);
+    maxX = Math.max(maxX, p.ext, reflectedX);
   }
-  return base;
+  const margin = Math.max(1, 0.05 * (maxX - minX));
+  const half = Math.max(6, (cx - minX) + margin, (maxX - cx) + margin);
+  const x0 = cx - half;
+  const x1 = cx + half;
+  return {
+    x0,
+    x1,
+    y0: x0 / r,
+    y1: x1 / r,
+    box,
+    ratios: CONTROL_RATIO_SPREAD.map((k) => k * r),
+  };
 };
 
 /**
@@ -1270,7 +1329,7 @@ class DifluidControlCard extends HTMLElement {
                     x2="${X(seg.to.ext)}" y2="${Y(seg.to.tds)}"/>
               <text class="rlabel ${atRightEdge ? "r" : "t"}"
                     x="${X(seg.to.ext) + (atRightEdge ? 4 : 0)}"
-                    y="${Y(seg.to.tds) + (atRightEdge ? 3 : -4)}">1:${r}</text>`;
+                    y="${Y(seg.to.tds) + (atRightEdge ? 3 : -4)}">1:${trim1(r)}</text>`;
     }).join("");
 
     const [bx0, bx1, by0, by1] = f.box;
