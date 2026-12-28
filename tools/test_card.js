@@ -43,7 +43,8 @@ function loadCardHelpers() {
       " statRank, DOMAIN," +
       " pourWindow, cleanSamples, linePath, controlFrame, ratioSegment," +
       " CONTROL_FRAMES, ESPRESSO_TDS, brewLabel, legendRow, whenLabel, cardTitle," +
-      " isCurrent, staleNote, pourBrew, timeFormat, axisTo, timeStep, AXIS_STEPS };",
+      " isCurrent, staleNote, pourBrew, timeFormat, axisTo, timeStep, AXIS_STEPS," +
+      " pointKind, kindPoints };",
     sandbox,
     { filename: CARD }
   );
@@ -72,7 +73,7 @@ function loadPointsFn() {
   if (start < 0) throw new Error("no _points() in the card — did it get renamed?");
   const end = src.indexOf("\n  }", start);
   const body = src.slice(src.indexOf("{", start) + 1, end);
-  return new Function(`return function () {${body}\n};`)();
+  return new Function("ESPRESSO_TDS", `return function () {${body}\n};`)(3);
 }
 
 // The same trick as loadClusterFn, generalised: lift one method out of the class and
@@ -592,6 +593,49 @@ check(
 );
 
 check(
+  "a filter pour window starts at the timer/pour start, not from rise_seconds",
+  (() => {
+    const attrs = {
+      kind: "filter",
+      detected_at: "2026-12-28T08:17:14.329Z",
+      plateau_seconds: 219.8,
+      rise_seconds: 3.6,
+      timer: 229,
+      started_at: "2026-12-28T08:13:30.033Z",
+    };
+    const w = h.pourWindow(attrs);
+    const withNullRise = h.pourWindow({ ...attrs, rise_seconds: null });
+    return [
+      new Date(w.start).toISOString(),
+      new Date(w.riseStart).toISOString(),
+      new Date(w.pourEnd).toISOString(),
+      Math.round(w.riseSeconds),
+      w.captionSeconds,
+      withNullRise !== null && Math.round(withNullRise.riseSeconds) === 224,
+    ];
+  })(),
+  [
+    "2026-12-28T08:13:28.033Z",
+    "2026-12-28T08:13:30.033Z",
+    "2026-12-28T08:17:14.329Z",
+    224,
+    229,
+    true,
+  ]
+);
+
+check(
+  "a filter window without a recorded start is not invented",
+  h.pourWindow({
+    kind: "filter",
+    detected_at: "2026-12-28T08:17:14.329Z",
+    plateau_seconds: 219.8,
+    timer: 229,
+  }),
+  null
+);
+
+check(
   "an empty series produces no path rather than a broken one",
   h.linePath([]),
   ""
@@ -679,6 +723,38 @@ check(
     h.controlFrame([ESPRESSO_POINT]).y1,
   ],
   [h.CONTROL_FRAMES.filter.y1, esp.y1]
+);
+
+check(
+  "an explicit kind decides the frame and the chart's visible points",
+  (() => {
+    const mixed = [
+      { at: 1, ext: 22.42, tds: 10.67, kind: "espresso" },
+      { at: 2, ext: 9.46, tds: 0.66, kind: "filter" },
+      { at: 3, ext: 9.9, tds: 0.7, kind: "filter" },
+    ];
+    const shown = h.kindPoints(mixed);
+    const frame = h.controlFrame(shown);
+    return [
+      shown.length,
+      shown.every((p) => p.kind === "filter"),
+      frame.y1,
+      frame.x1,
+      h.kindPoints(mixed.slice(0, 2)).length,
+    ];
+  })(),
+  [2, true, h.CONTROL_FRAMES.filter.y1, esp.x1, 1]
+);
+
+check(
+  "legacy points without kind are classified by TDS",
+  [
+    h.pointKind({ tds: 0.66 }),
+    h.pointKind({ tds: 10.67 }),
+    h.pointKind({ tds: 0.66, kind: "espresso" }),
+    h.kindPoints([{ tds: 10.67 }, { tds: 0.66 }]).length,
+  ],
+  ["filter", "espresso", "espresso", 1]
 );
 
 // The shot that went wrong is the one worth looking at, so the axes give way.
@@ -1117,7 +1193,7 @@ check(
 );
 
 check(
-  "the chart reads all eight fields of a stored point",
+  "the chart reads all nine fields of a stored point",
   (() => {
     const points = loadPointsFn().call({
       _extractionEntity: () => "sensor.brew_detector_extraction",
@@ -1134,7 +1210,31 @@ check(
     return points;
   })(),
   [{ at: BREW_0844, ext: 22.92, tds: 11.03, ratio: 2.08,
-     dose: 18, yieldG: 37.4, seconds: 20.4, measuredAt: READ_1012 }]
+     dose: 18, yieldG: 37.4, seconds: 20.4, measuredAt: READ_1012,
+     kind: "espresso" }]
+);
+
+check(
+  "a stored kind is read as-is, and a legacy filter reading gets kind filter",
+  (() => {
+    const points = loadPointsFn().call({
+      _extractionEntity: () => "sensor.brew_detector_extraction",
+      _hass: {
+        states: {
+          "sensor.brew_detector_extraction": {
+            attributes: {
+              points: [
+                [BREW_0844, 22.92, 11.03, 2.08, 18, 37.4, 20.4, READ_1012, "espresso"],
+                [BREW_0844 + 60, 9.46, 0.66, 14.33, 15, 215, 229, READ_1012],
+              ],
+            },
+          },
+        },
+      },
+    });
+    return points.map((p) => p.kind);
+  })(),
+  ["espresso", "filter"]
 );
 
 console.log(ok ? "\nOK" : "\nFAILED");

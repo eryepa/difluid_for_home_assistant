@@ -40,17 +40,19 @@ _ABSENT_POLL_SECONDS = 15.0
 _PRESENT_RETRY_SECONDS = 5.0
 _PRESENT_RETRY_MAX_SECONDS = 30.0
 
+
 def _build_cmd(func: int, cmd: int, data: bytes = b"") -> bytes:
     frame = bytes([func, cmd, len(data)]) + data
     full = _HEADER + frame
     return full + bytes([sum(full) & 0xFF])
 
-_CMD_AUTO_SEND_ON   = _build_cmd(0x01, 0x00, bytes([0x01]))
-_CMD_GET_STATUS     = _build_cmd(0x03, 0x05)
-_CMD_TARE           = _build_cmd(0x03, 0x02, bytes([0x01]))
-_CMD_POWER_OFF      = _build_cmd(0x03, 0x04, bytes([0x01]))
+
+_CMD_AUTO_SEND_ON = _build_cmd(0x01, 0x00, bytes([0x01]))
+_CMD_GET_STATUS = _build_cmd(0x03, 0x05)
+_CMD_TARE = _build_cmd(0x03, 0x02, bytes([0x01]))
+_CMD_POWER_OFF = _build_cmd(0x03, 0x04, bytes([0x01]))
 _CMD_GET_AUTO_DETECT = _build_cmd(0x01, 0x01)
-_CMD_GET_AUTO_STOP   = _build_cmd(0x01, 0x02)
+_CMD_GET_AUTO_STOP = _build_cmd(0x01, 0x02)
 
 _STATUS_POLL_INTERVAL = 1
 
@@ -59,6 +61,7 @@ _GRAMS_PER_UNIT = {
     1: 28.349523125,
     2: 0.06479891,
 }
+
 
 @dataclass
 class MicrobalanceData:
@@ -73,8 +76,8 @@ class MicrobalanceData:
     auto_stop_timing: bool = False
     connected: bool = False
 
-class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
 
+class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
     def __init__(
         self,
         hass: HomeAssistant,
@@ -83,14 +86,18 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         license_key: str = "",
         model: str = "",
     ) -> None:
-        super().__init__(hass, _LOGGER, name=f"{DOMAIN}_{address}", update_interval=None)
+        super().__init__(
+            hass, _LOGGER, name=f"{DOMAIN}_{address}", update_interval=None
+        )
         self.address = address
         self.is_ti = is_ti
         self.license_key = license_key
         self.model = model
         self._brew_consumers: list["BrewSession"] = []
         self._preferred_char_uuid = (
-            CHARACTERISTIC_UUID_MICROBALANCE_TI if is_ti else CHARACTERISTIC_UUID_MICROBALANCE
+            CHARACTERISTIC_UUID_MICROBALANCE_TI
+            if is_ti
+            else CHARACTERISTIC_UUID_MICROBALANCE
         )
         self._write_char_uuid: Optional[str] = None
         self._all_difluid_char_uuids: list[str] = []
@@ -147,11 +154,16 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         if not self._client or not self._client.is_connected:
             raise RuntimeError("Device not connected")
         sent = False
-        for char_uuid in dict.fromkeys(filter(None, [
-            self._write_char_uuid,
-            self._encrypted_uuid,
-            self._cleartext_uuid,
-        ])):
+        for char_uuid in dict.fromkeys(
+            filter(
+                None,
+                [
+                    self._write_char_uuid,
+                    self._encrypted_uuid,
+                    self._cleartext_uuid,
+                ],
+            )
+        ):
             try:
                 await self._client.write_gatt_char(char_uuid, cmd, response=False)
                 _LOGGER.debug("Command %s sent to %s", cmd.hex(), char_uuid)
@@ -159,7 +171,9 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
             except Exception as err:
                 _LOGGER.debug("Write to %s failed (ignored): %s", char_uuid, err)
         if not sent:
-            raise RuntimeError("Device not connected or no writable characteristic found")
+            raise RuntimeError(
+                "Device not connected or no writable characteristic found"
+            )
 
     async def async_power_off(self) -> None:
         """Disconnect BLE and suppress reconnect for 60 s.
@@ -173,6 +187,7 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         advertisement callback doesn't fire (device still in HA BT cache).
         """
         import time as _time
+
         self._no_reconnect_until = _time.monotonic() + 60.0
 
         if self._reconnect_task and not self._reconnect_task.done():
@@ -187,12 +202,14 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         _LOGGER.info("Power-off: BLE disconnected, reconnect suppressed for 60 s")
 
         self._reconnect_task = self.hass.async_create_background_task(
-            self._reconnect_loop_after_poweroff(), name="difluid_reconnect_after_poweroff"
+            self._reconnect_loop_after_poweroff(),
+            name="difluid_reconnect_after_poweroff",
         )
 
     async def _reconnect_loop_after_poweroff(self) -> None:
         """Wait for the power-off cooldown to expire, then start reconnecting."""
         import time as _time
+
         remaining = self._no_reconnect_until - _time.monotonic()
         if remaining > 0:
             await asyncio.sleep(remaining + 1)
@@ -218,7 +235,8 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
             _LOGGER.info(
                 "Device %s not available at startup (%s) — will connect when seen in "
                 "BLE scan, or on the next retry",
-                self.address, err,
+                self.address,
+                err,
             )
             self._ensure_reconnect_loop()
 
@@ -244,6 +262,7 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
     ) -> None:
         """Triggered when the device starts advertising — attempt immediate connection."""
         import time as _time
+
         if _time.monotonic() < self._no_reconnect_until:
             return
         if self._client and self._client.is_connected:
@@ -260,12 +279,17 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
     async def _connect_once(self) -> None:
         """Single connection attempt; restarts reconnect loop on failure."""
         import time as _time
+
         if _time.monotonic() < self._no_reconnect_until:
             return
         try:
             await self._connect_guarded()
         except Exception as err:
-            _LOGGER.debug("BT-triggered connection to %s failed: %s; resuming retry loop", self.address, err)
+            _LOGGER.debug(
+                "BT-triggered connection to %s failed: %s; resuming retry loop",
+                self.address,
+                err,
+            )
             self._reconnect_task = self.hass.async_create_background_task(
                 self._reconnect_loop(), name="difluid_reconnect_loop"
             )
@@ -288,13 +312,16 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         for svc in client.services:
             _LOGGER.info("  Service: %s", svc.uuid)
             for char in svc.characteristics:
-                _LOGGER.info("    Characteristic: %s  props=%s", char.uuid, char.properties)
+                _LOGGER.info(
+                    "    Characteristic: %s  props=%s", char.uuid, char.properties
+                )
 
         difluid_chars = [
             c
             for svc in client.services
             for c in svc.characteristics
-            if svc.uuid.lower() in (
+            if svc.uuid.lower()
+            in (
                 "000000ee-0000-1000-8000-00805f9b34fb",
                 "000000dd-0000-1000-8000-00805f9b34fb",
             )
@@ -328,21 +355,38 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
                 try:
                     await self._run_handshake(client)
                 except Exception as err:
-                    _LOGGER.warning("Cloud handshake failed (%s); trying cleartext channel directly", err)
+                    _LOGGER.warning(
+                        "Cloud handshake failed (%s); trying cleartext channel directly",
+                        err,
+                    )
                     fallback_uuid = self._cleartext_uuid or write_uuid
                     self._write_char_uuid = fallback_uuid
-                    await client.write_gatt_char(fallback_uuid, _CMD_AUTO_SEND_ON, response=False)
+                    await client.write_gatt_char(
+                        fallback_uuid, _CMD_AUTO_SEND_ON, response=False
+                    )
                     await asyncio.sleep(1.0)
-                    await client.write_gatt_char(fallback_uuid, _CMD_GET_STATUS, response=False)
-                    _LOGGER.info("Sent AUTO_SEND_ON to cleartext channel %s", fallback_uuid)
+                    await client.write_gatt_char(
+                        fallback_uuid, _CMD_GET_STATUS, response=False
+                    )
+                    _LOGGER.info(
+                        "Sent AUTO_SEND_ON to cleartext channel %s", fallback_uuid
+                    )
             else:
-                await client.write_gatt_char(write_uuid, _CMD_AUTO_SEND_ON, response=False)
+                await client.write_gatt_char(
+                    write_uuid, _CMD_AUTO_SEND_ON, response=False
+                )
                 await asyncio.sleep(1.0)
-                await client.write_gatt_char(write_uuid, _CMD_GET_STATUS, response=False)
+                await client.write_gatt_char(
+                    write_uuid, _CMD_GET_STATUS, response=False
+                )
                 _LOGGER.info("Auto-send enabled; waiting for notifications")
 
-            await client.write_gatt_char(self._write_char_uuid, _CMD_GET_AUTO_DETECT, response=False)
-            await client.write_gatt_char(self._write_char_uuid, _CMD_GET_AUTO_STOP, response=False)
+            await client.write_gatt_char(
+                self._write_char_uuid, _CMD_GET_AUTO_DETECT, response=False
+            )
+            await client.write_gatt_char(
+                self._write_char_uuid, _CMD_GET_AUTO_STOP, response=False
+            )
         except BaseException:
             self._client = None
             self.data.connected = False
@@ -364,8 +408,13 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         )
 
     async def _run_handshake(self, client: BleakClientWithServiceCache) -> None:
-        _LOGGER.info("Encrypted firmware detected; running cloud handshake (model=%s)", self.model)
-        self._auth = DifluidCloudAuth(client, self._encrypted_uuid, self.license_key, self.model)
+        _LOGGER.info(
+            "Encrypted firmware detected; running cloud handshake (model=%s)",
+            self.model,
+        )
+        self._auth = DifluidCloudAuth(
+            client, self._encrypted_uuid, self.license_key, self.model
+        )
         try:
             await self._auth.run()
         except Exception as err:
@@ -377,7 +426,9 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         await client.write_gatt_char(cleartext, _CMD_AUTO_SEND_ON, response=False)
         await asyncio.sleep(1.0)
         await client.write_gatt_char(cleartext, _CMD_GET_STATUS, response=False)
-        _LOGGER.info("Handshake complete; auto-send enabled on cleartext channel %s", cleartext)
+        _LOGGER.info(
+            "Handshake complete; auto-send enabled on cleartext channel %s", cleartext
+        )
 
     def _pick_characteristics(
         self, client: BleakClientWithServiceCache
@@ -386,17 +437,20 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
             c
             for svc in client.services
             for c in svc.characteristics
-            if svc.uuid.lower() in (
+            if svc.uuid.lower()
+            in (
                 "000000ee-0000-1000-8000-00805f9b34fb",
                 "000000dd-0000-1000-8000-00805f9b34fb",
             )
         ]
         notify_chars = [
-            c for c in difluid_chars
+            c
+            for c in difluid_chars
             if "notify" in c.properties or "indicate" in c.properties
         ]
         write_chars = [
-            c for c in difluid_chars
+            c
+            for c in difluid_chars
             if "write" in c.properties or "write-without-response" in c.properties
         ]
         preferred_lower = self._preferred_char_uuid.lower()
@@ -417,15 +471,20 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
             if client is None or not client.is_connected or not self._write_char_uuid:
                 continue
             try:
-                await client.write_gatt_char(self._write_char_uuid, _CMD_GET_STATUS, response=False)
+                await client.write_gatt_char(
+                    self._write_char_uuid, _CMD_GET_STATUS, response=False
+                )
             except Exception as err:
                 _LOGGER.warning("Status poll write failed: %s", err)
 
             if self._auto_shutdown_minutes > 0 and self._last_weight_change_time > 0:
-                idle_sec = asyncio.get_event_loop().time() - self._last_weight_change_time
+                idle_sec = (
+                    asyncio.get_event_loop().time() - self._last_weight_change_time
+                )
                 if idle_sec >= self._auto_shutdown_minutes * 60:
                     _LOGGER.info(
-                        "Auto-shutdown: idle for %.1f min, sending power-off", idle_sec / 60
+                        "Auto-shutdown: idle for %.1f min, sending power-off",
+                        idle_sec / 60,
                     )
                     self._last_weight_change_time = asyncio.get_event_loop().time()
                     try:
@@ -435,6 +494,7 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
 
     def _on_disconnect(self, _client: BleakClientWithServiceCache) -> None:
         import time as _time
+
         self.data.connected = False
         self.async_set_updated_data(self.data)
         for session in self._brew_consumers:
@@ -442,9 +502,14 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         if self._poll_task and not self._poll_task.done():
             self._poll_task.cancel()
         if _time.monotonic() < self._no_reconnect_until:
-            _LOGGER.info("Difluid Microbalance %s disconnected (power-off cooldown, won't reconnect for 60 s)", self.address)
+            _LOGGER.info(
+                "Difluid Microbalance %s disconnected (power-off cooldown, won't reconnect for 60 s)",
+                self.address,
+            )
             return
-        _LOGGER.warning("Difluid Microbalance %s disconnected, will retry", self.address)
+        _LOGGER.warning(
+            "Difluid Microbalance %s disconnected, will retry", self.address
+        )
         self._ensure_reconnect_loop()
 
     async def _connect_guarded(self) -> None:
@@ -497,6 +562,7 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         an advertisement at 08:47:11 and _on_bt_advertisement never fired.
         """
         import time as _time
+
         delay = _PRESENT_RETRY_SECONDS
         while True:
             await asyncio.sleep(delay)
@@ -506,9 +572,12 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
                 delay = _PRESENT_RETRY_SECONDS
                 continue
 
-            if bluetooth.async_ble_device_from_address(
-                self.hass, self.address, connectable=True
-            ) is None:
+            if (
+                bluetooth.async_ble_device_from_address(
+                    self.hass, self.address, connectable=True
+                )
+                is None
+            ):
                 delay = _ABSENT_POLL_SECONDS
                 continue
 
@@ -520,7 +589,9 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
                 _LOGGER.warning(
                     "Difluid Microbalance %s is advertising but the connection failed "
                     "(retry in %.0fs): %s",
-                    self.address, min(_PRESENT_RETRY_MAX_SECONDS, delay * 2), err,
+                    self.address,
+                    min(_PRESENT_RETRY_MAX_SECONDS, delay * 2),
+                    err,
                 )
                 delay = min(_PRESENT_RETRY_MAX_SECONDS, delay * 2)
 
@@ -547,20 +618,21 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
             _LOGGER.warning(
                 "Difluid Microbalance %s reported unknown weight unit index %s; "
                 "treating the reading as grams",
-                self.address, unit_idx,
+                self.address,
+                unit_idx,
             )
             return
         if unit_idx == 0:
             if previous is not None:
-                _LOGGER.info(
-                    "Difluid Microbalance %s is back in grams", self.address
-                )
+                _LOGGER.info("Difluid Microbalance %s is back in grams", self.address)
             return
         _LOGGER.warning(
             "Difluid Microbalance %s is displaying %s; readings are converted to "
             "grams (x%s) for the sensors and the brew detector. Press the unit "
             "button on the scale to switch back to grams.",
-            self.address, unit, _GRAMS_PER_UNIT.get(unit_idx, 1.0),
+            self.address,
+            unit,
+            _GRAMS_PER_UNIT.get(unit_idx, 1.0),
         )
 
     def _on_notification(self, sender: Any, raw: bytearray) -> None:
@@ -571,7 +643,9 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
                 _LOGGER.debug("Ignoring encrypted heartbeat: %s", raw.hex())
             return
 
-        _LOGGER.info("Notification from %s: %s", getattr(sender, "uuid", sender), raw.hex())
+        _LOGGER.info(
+            "Notification from %s: %s", getattr(sender, "uuid", sender), raw.hex()
+        )
 
         if len(raw) < 6 or raw[0] != 0xDF or raw[1] != 0xDF:
             _LOGGER.warning("Non-Difluid packet on BLE notify: %s", raw.hex())
@@ -590,13 +664,21 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
             self.data.weight_unit = WEIGHT_UNITS.get(unit_idx, "g")
             displayed = weight_raw / (1000.0 if unit_idx == 1 else 10.0)
             self.data.weight = displayed * _GRAMS_PER_UNIT.get(unit_idx, 1.0)
-            self.data.flow_rate = int.from_bytes(payload[4:6], "big", signed=True) / 10.0
+            self.data.flow_rate = (
+                int.from_bytes(payload[4:6], "big", signed=True) / 10.0
+            )
             self.data.timer = int.from_bytes(payload[6:8], "big")
             if abs(self.data.weight - self._last_weight_value) > 0.2:
                 self._last_weight_change_time = asyncio.get_event_loop().time()
                 self._last_weight_value = self.data.weight
             for session in self._brew_consumers:
-                session.feed(self.data.weight, self.data.flow_rate)
+                session.feed(
+                    self.data.weight,
+                    self.data.flow_rate,
+                    self.data.timer,
+                    self.data.auto_detect_timing,
+                    self.data.auto_stop_timing,
+                )
             updated = True
 
         elif func == 0x03 and cmd == 0x05 and len(payload) >= 3:
@@ -616,7 +698,9 @@ class DifluidMicrobalanceCoordinator(DataUpdateCoordinator[MicrobalanceData]):
         else:
             _LOGGER.debug(
                 "Unhandled Difluid packet func=0x%02x cmd=0x%02x payload=%s",
-                func, cmd, raw.hex(),
+                func,
+                cmd,
+                raw.hex(),
             )
 
         if updated:

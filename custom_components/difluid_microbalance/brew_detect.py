@@ -22,17 +22,25 @@ count-based detector would behave differently there than it does live.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import median
 from typing import Deque, Literal, Optional
 
 PlateauKind = Literal["dose", "yield", "other"]
+BrewKind = Literal["espresso", "filter"]
+
+DEFAULT_FILTER_RETENTION = 2.0
+
 
 @dataclass(frozen=True)
 class Sample:
     t: float
     weight: float
     flow: float = 0.0
+    timer: float = 0.0
+    auto_detect: bool = False
+    auto_stop: bool = False
+
 
 @dataclass(frozen=True)
 class Plateau:
@@ -56,11 +64,15 @@ class Plateau:
     peak_flow: float = 0.0
     steps: tuple[float, ...] = ()
     final_hold_seconds: float = 0.0
+    timer_seconds: float = 0.0
+    pour_over: bool = False
+    timer_started_at: Optional[float] = None
 
     @property
     def duration(self) -> float:
         """Seconds from the first stable reading to the load being removed."""
         return self.t_end - self.t_start
+
 
 @dataclass(frozen=True)
 class BrewPair:
@@ -69,10 +81,18 @@ class BrewPair:
     yield_g: float
     yield_at: float
     pour_seconds: Optional[float] = None
+    kind: BrewKind = "espresso"
+    water_g: Optional[float] = None
+    bloom_g: Optional[float] = None
+    timer_seconds: Optional[float] = None
+    yield_source: Optional[str] = None
+    pour_start: Optional[float] = None
+    pour_end: Optional[float] = None
 
     @property
     def ratio(self) -> float:
         return self.yield_g / self.dose
+
 
 @dataclass
 class DetectorConfig:
@@ -106,6 +126,19 @@ class DetectorConfig:
 
     zero_band: float = 1.0
 
+    filter_dose_min: float = 12.0
+    filter_dose_max: float = 35.0
+    filter_dose_min_hold_seconds: float = 3.0
+    filter_water_min: float = 100.0
+    filter_timer_min: float = 60.0
+    filter_duration_min: float = 60.0
+    filter_pour_over_duration_seconds: float = 45.0
+    filter_ratio_min: float = 6.0
+    filter_ratio_max: float = 20.0
+    filter_liquid_min: float = 40.0
+    filter_liquid_window_seconds: float = 600.0
+
+
 TUNABLE_FIELDS = (
     "stable_tol",
     "stable_seconds",
@@ -122,7 +155,19 @@ TUNABLE_FIELDS = (
     "ratio_min",
     "ratio_max",
     "gap_reset_seconds",
+    "filter_dose_min",
+    "filter_dose_max",
+    "filter_dose_min_hold_seconds",
+    "filter_water_min",
+    "filter_timer_min",
+    "filter_duration_min",
+    "filter_pour_over_duration_seconds",
+    "filter_ratio_min",
+    "filter_ratio_max",
+    "filter_liquid_min",
+    "filter_liquid_window_seconds",
 )
+
 
 def config_from_options(options: dict) -> DetectorConfig:
     """Build a DetectorConfig from stored options, falling back to its defaults.
@@ -139,7 +184,10 @@ def config_from_options(options: dict) -> DetectorConfig:
                 pass
     return cfg
 
+
 SECONDS_PER_DAY = 86400.0
+_TIMER_GRACE_SECONDS = 15.0
+
 
 @dataclass
 class BrewTotals:
@@ -225,7 +273,9 @@ class BrewTotals:
     }
 
     @classmethod
-    def from_stored(cls, stored: object) -> tuple["BrewTotals", list[tuple[str, object]]]:
+    def from_stored(
+        cls, stored: object
+    ) -> tuple["BrewTotals", list[tuple[str, object]]]:
         """Rebuild from a stored dict, keeping every field that can still be read.
 
         Deliberately forgiving, field by field, rather than ``cls(**stored)``: an
@@ -253,9 +303,77 @@ class BrewTotals:
                 problems.append((name, stored[name]))
         return totals, problems
 
+
+@dataclass
+class FilterYieldStats:
+    """Water retained per gram of coffee, learned from measured filter brews.
+
+    The filter yield is the liquid weighed after brewing.  When that weighing is
+    skipped it is estimated as ``water - retention * dose``.  The starting retention
+    is DEFAULT_FILTER_RETENTION; every pair whose liquid was actually weighed replaces
+    the prior with the running average of (water - yield) / dose.
+    """
+
+    total_dose_g: float = 0.0
+    total_water_g: float = 0.0
+    total_yield_g: float = 0.0
+    samples: int = 0
+
+    @property
+    def retention(self) -> float:
+        if self.samples <= 0 or self.total_dose_g <= 0:
+            return DEFAULT_FILTER_RETENTION
+        return (self.total_water_g - self.total_yield_g) / self.total_dose_g
+
+    def estimate(self, water_g: float, dose_g: float) -> float:
+        return round(max(0.0, float(water_g) - self.retention * float(dose_g)), 2)
+
+    def observe(
+        self,
+        dose_g: float,
+        water_g: float,
+        yield_g: float,
+        replaces: Optional[float] = None,
+    ) -> None:
+        if replaces is None:
+            self.samples += 1
+            self.total_dose_g = round(self.total_dose_g + float(dose_g), 2)
+            self.total_water_g = round(self.total_water_g + float(water_g), 2)
+            self.total_yield_g = round(self.total_yield_g + float(yield_g), 2)
+            return
+        self.total_yield_g = round(
+            self.total_yield_g + float(yield_g) - float(replaces), 2
+        )
+
+    STORED_FIELDS = {
+        "total_dose_g": float,
+        "total_water_g": float,
+        "total_yield_g": float,
+        "samples": int,
+    }
+
+    @classmethod
+    def from_stored(
+        cls, stored: object
+    ) -> tuple["FilterYieldStats", list[tuple[str, object]]]:
+        stats = cls()
+        problems: list[tuple[str, object]] = []
+        if not isinstance(stored, dict):
+            return stats, problems
+        for name, coerce in cls.STORED_FIELDS.items():
+            if name not in stored:
+                continue
+            try:
+                setattr(stats, name, coerce(stored[name]))
+            except (TypeError, ValueError):
+                problems.append((name, stored[name]))
+        return stats, problems
+
+
 def _mad(values: list[float], centre: float) -> float:
     """Median absolute deviation — the scale-free spread Hampel needs."""
     return median([abs(v - centre) for v in values])
+
 
 class BrewDetector:
     """Streaming weighing detector.
@@ -284,6 +402,14 @@ class BrewDetector:
         self._last_zero_t: Optional[float] = None
         self._last_t: Optional[float] = None
         self._last_ring_t: float = float("-inf")
+        self._timer_run_start: Optional[float] = None
+        self._timer_run_max: float = 0.0
+        self._last_timer_run: Optional[tuple[float, float, float]] = None
+        self._pending_plateau: Optional[Plateau] = None
+        self._pending_since: float = 0.0
+        self._pending_timer_start: Optional[float] = None
+        self._outbox: Deque[Plateau] = deque()
+        self._last_pour_over: bool = False
 
     def reset(self) -> None:
         """Drop all state — call on BLE disconnect or a gap in the stream."""
@@ -294,6 +420,73 @@ class BrewDetector:
         self._last_zero_t = None
         self._last_t = None
         self._last_ring_t = float("-inf")
+        self._timer_run_start = None
+        self._timer_run_max = 0.0
+        self._last_timer_run = None
+        self._pending_plateau = None
+        self._pending_since = 0.0
+        self._pending_timer_start = None
+        self._outbox.clear()
+        self._last_pour_over = False
+
+    def _update_timer(self, sample: Sample) -> Optional[tuple[float, float, float]]:
+        if sample.timer > 0:
+            if self._timer_run_start is None:
+                self._timer_run_start = sample.t
+                self._timer_run_max = float(sample.timer)
+            else:
+                self._timer_run_max = max(self._timer_run_max, float(sample.timer))
+            return None
+        if self._timer_run_start is not None:
+            run = (self._timer_run_start, sample.t, self._timer_run_max)
+            self._last_timer_run = run
+            self._timer_run_start = None
+            self._timer_run_max = 0.0
+            return run
+        return None
+
+    @staticmethod
+    def _timer_overlaps(plateau: Plateau, run: tuple[float, float, float]) -> bool:
+        return run[0] <= plateau.t_end and run[1] >= plateau.t_start
+
+    def _finalize_plateau(
+        self, plateau: Plateau, timer_start: Optional[float], timer_max: float
+    ) -> Plateau:
+        return replace(
+            plateau,
+            timer_seconds=round(float(timer_max or 0.0), 1),
+            timer_started_at=timer_start,
+        )
+
+    def _drain(self) -> Optional[Plateau]:
+        return self._outbox.popleft() if self._outbox else None
+
+    def _route_closed(
+        self, closed: Optional[Plateau], now_t: float
+    ) -> Optional[Plateau]:
+        if closed is not None:
+            if self._pending_plateau is not None:
+                self._outbox.append(
+                    self._finalize_plateau(
+                        self._pending_plateau,
+                        self._pending_timer_start,
+                        self._timer_run_max,
+                    )
+                )
+                self._pending_plateau = None
+            if (
+                self._timer_run_start is not None
+                and self._timer_run_start <= closed.t_end
+            ):
+                self._pending_plateau = closed
+                self._pending_since = now_t
+                self._pending_timer_start = self._timer_run_start
+            else:
+                run = self._last_timer_run
+                if run is not None and self._timer_overlaps(closed, run):
+                    closed = self._finalize_plateau(closed, run[0], run[2])
+                self._outbox.append(closed)
+        return self._drain()
 
     def _despike(self, sample: Sample) -> Optional[Sample]:
         """Hampel filter: replace a sample that sits far outside the local median.
@@ -409,17 +602,39 @@ class BrewDetector:
         if self._last_t is not None and sample.t - self._last_t > cfg.gap_reset_seconds:
             self.reset()
         self._last_t = sample.t
+        self._last_pour_over = bool(sample.auto_detect and sample.auto_stop)
+        finished_timer = self._update_timer(sample)
+
+        if self._pending_plateau is not None:
+            if finished_timer is not None:
+                self._outbox.append(
+                    self._finalize_plateau(
+                        self._pending_plateau,
+                        self._pending_timer_start,
+                        finished_timer[2],
+                    )
+                )
+                self._pending_plateau = None
+            elif sample.t - self._pending_since >= _TIMER_GRACE_SECONDS:
+                self._outbox.append(
+                    self._finalize_plateau(
+                        self._pending_plateau,
+                        self._pending_timer_start,
+                        self._timer_run_max,
+                    )
+                )
+                self._pending_plateau = None
 
         clean = self._despike(sample)
         if clean is None:
-            return None
+            return self._drain()
 
         if abs(clean.weight) > cfg.max_mass:
             self._end_step(clean.t)
             self._settle_from_window(clean.t)
             closed = self._close_weighing()
             self._window.clear()
-            return closed
+            return self._route_closed(closed, clean.t)
 
         if clean.weight <= cfg.zero_band and self._is_tare(clean):
             self._in_plateau = False
@@ -427,7 +642,7 @@ class BrewDetector:
             self._last_zero_t = clean.t
             self._window.clear()
             self._window.append(clean)
-            return None
+            return self._drain()
 
         if clean.weight <= cfg.zero_band:
             self._end_step(clean.t)
@@ -436,14 +651,14 @@ class BrewDetector:
             self._last_zero_t = clean.t
             self._window.clear()
             self._window.append(clean)
-            return closed
+            return self._route_closed(closed, clean.t)
 
         self._window.append(clean)
         self._trim_window(clean.t)
 
         window_start = clean.t - cfg.stable_seconds
         if self._window[0].t > window_start:
-            return None
+            return self._drain()
 
         centre = median([s.weight for s in self._window])
         held = self._time_within_tol(centre, window_start, clean.t)
@@ -459,11 +674,14 @@ class BrewDetector:
             self._plateau_value = centre
             self._plateau_last_t = clean.t
             self._plateau_peak_flow = max(self._plateau_peak_flow, abs(clean.flow))
-            return None
+            return self._drain()
 
-        if self._in_plateau and abs(clean.weight - self._plateau_value) > cfg.stable_tol:
+        if (
+            self._in_plateau
+            and abs(clean.weight - self._plateau_value) > cfg.stable_tol
+        ):
             self._end_step(clean.t)
-        return None
+        return self._drain()
 
     def _end_step(self, end_t: Optional[float] = None) -> None:
         """Bank the open stable reading as one step of the current weighing.
@@ -491,7 +709,9 @@ class BrewDetector:
             Plateau(
                 value=self._plateau_value,
                 t_start=self._plateau_start,
-                t_end=max(self._plateau_last_t, end_t) if end_t else self._plateau_last_t,
+                t_end=max(self._plateau_last_t, end_t)
+                if end_t
+                else self._plateau_last_t,
                 rise_seconds=rise,
                 peak_flow=self._plateau_peak_flow,
             )
@@ -578,6 +798,7 @@ class BrewDetector:
             peak_flow=max(s.peak_flow for s in steps),
             steps=tuple(round(s.value, 2) for s in steps),
             final_hold_seconds=last.duration,
+            pour_over=self._last_pour_over,
         )
 
     def flush(self) -> Optional[Plateau]:
@@ -587,7 +808,35 @@ class BrewDetector:
         which is not evidence that the load was ever taken off the scale.
         """
         self._end_step()
-        return self._close_weighing()
+        closed = self._close_weighing()
+        if self._pending_plateau is not None:
+            if self._timer_run_start is not None:
+                timer_max = self._timer_run_max
+            elif self._last_timer_run is not None:
+                timer_max = self._last_timer_run[2]
+            else:
+                timer_max = 0.0
+            self._outbox.append(
+                self._finalize_plateau(
+                    self._pending_plateau, self._pending_timer_start, timer_max
+                )
+            )
+            self._pending_plateau = None
+        if closed is not None:
+            if (
+                self._timer_run_start is not None
+                and self._timer_run_start <= closed.t_end
+            ):
+                closed = self._finalize_plateau(
+                    closed, self._timer_run_start, self._timer_run_max
+                )
+            else:
+                run = self._last_timer_run
+                if run is not None and self._timer_overlaps(closed, run):
+                    closed = self._finalize_plateau(closed, run[0], run[2])
+            self._outbox.append(closed)
+        return self._drain()
+
 
 def classify(
     plateau: Plateau, cfg: DetectorConfig, pending_dose: Optional[Plateau] = None
@@ -609,6 +858,7 @@ def classify(
             return "dose"
         return "yield"
     return "other"
+
 
 def _arrival_rank(plateau: Plateau, cfg: DetectorConfig) -> int:
     """Score how well this load's arrival argues that it is the dose.
@@ -636,6 +886,7 @@ def _arrival_rank(plateau: Plateau, cfg: DetectorConfig) -> int:
     if plateau.rise_seconds is None:
         return 1
     return 2 if plateau.rise_seconds >= cfg.dose_min_rise_seconds else 0
+
 
 class BrewPairer:
     """Holds the most recent unpaired dose and matches the next plausible yield."""
@@ -692,5 +943,201 @@ class BrewPairer:
 
         return kind, None
 
+    def discard_pending_dose(self) -> None:
+        self._pending_dose = None
+
     def reset(self) -> None:
         self._pending_dose = None
+
+
+def _water_and_bloom(plateau: Plateau) -> tuple[float, Optional[float]]:
+    steps = [float(s) for s in plateau.steps] or [float(plateau.value)]
+    water = max(max(steps), float(plateau.value))
+    if len(steps) < 2:
+        return round(water, 2), None
+    best_delta = 0.0
+    best_idx = -1
+    for i in range(1, len(steps)):
+        delta = steps[i] - steps[i - 1]
+        if delta > best_delta:
+            best_delta = delta
+            best_idx = i
+    if best_idx <= 0:
+        return round(water, 2), None
+    before = steps[:best_idx]
+    bloom = max(before) if before else None
+    if bloom is not None and bloom >= water:
+        bloom = None
+    return round(water, 2), None if bloom is None else round(bloom, 2)
+
+
+@dataclass(frozen=True)
+class FilterUpdate:
+    role: str
+    dose: Optional[Plateau] = None
+    water: Optional[Plateau] = None
+    liquid: Optional[Plateau] = None
+    pair: Optional[BrewPair] = None
+    updated: bool = False
+
+
+@dataclass
+class _ActiveFilter:
+    dose: Plateau
+    water: Plateau
+    pair: BrewPair
+    dose_g: float
+    water_g: float
+    measured_yield: float = 0.0
+
+
+class FilterPairer:
+    """Recognise pour-over brews: filter dose, poured water and weighed liquid."""
+
+    def __init__(
+        self,
+        config: Optional[DetectorConfig] = None,
+        stats: Optional[FilterYieldStats] = None,
+    ) -> None:
+        self.cfg = config or DetectorConfig()
+        self.stats = stats if stats is not None else FilterYieldStats()
+        self._pending_dose: Optional[Plateau] = None
+        self._active: Optional[_ActiveFilter] = None
+
+    @property
+    def pending_dose(self) -> Optional[Plateau]:
+        return self._pending_dose
+
+    def discard_pending_dose(self) -> None:
+        self._pending_dose = None
+
+    def _is_dose(self, plateau: Plateau) -> bool:
+        cfg = self.cfg
+        return (
+            cfg.filter_dose_min <= plateau.value <= cfg.filter_dose_max
+            and plateau.duration >= cfg.filter_dose_min_hold_seconds
+        )
+
+    def _qualifies_as_water(self, plateau: Plateau, dose: Plateau) -> Optional[float]:
+        cfg = self.cfg
+        water_g, bloom_g = _water_and_bloom(plateau)
+        if water_g < cfg.filter_water_min or dose.value <= 0:
+            return None
+        ratio = water_g / dose.value
+        if not (cfg.filter_ratio_min <= ratio <= cfg.filter_ratio_max):
+            return None
+        timer = float(plateau.timer_seconds or 0.0)
+        duration = plateau.duration
+        if timer >= cfg.filter_timer_min:
+            return water_g
+        has_bloom = bloom_g is not None and bloom_g < water_g * 0.5
+        if (
+            plateau.pour_over
+            and has_bloom
+            and timer >= cfg.filter_timer_min * 0.75
+            and duration >= cfg.filter_pour_over_duration_seconds
+        ):
+            return water_g
+        if has_bloom and duration >= cfg.filter_duration_min:
+            return water_g
+        if (
+            plateau.pour_over
+            and has_bloom
+            and duration >= cfg.filter_pour_over_duration_seconds
+        ):
+            return water_g
+        return None
+
+    def _try_liquid(self, plateau: Plateau) -> Optional[FilterUpdate]:
+        active = self._active
+        if active is None:
+            return None
+        value = float(plateau.value)
+        if value < self.cfg.filter_liquid_min:
+            return None
+        if value > active.water_g * 1.05 + 1.0:
+            return None
+        old = active.measured_yield
+        new_total = round(old + value, 2)
+        if new_total > active.water_g * 1.05 + 1.0:
+            return None
+        self.stats.observe(
+            active.dose_g,
+            active.water_g,
+            new_total,
+            replaces=old if old > 0 else None,
+        )
+        active.measured_yield = new_total
+        active.pair = replace(
+            active.pair,
+            yield_g=new_total,
+            yield_source="measured",
+        )
+        return FilterUpdate(
+            role="liquid", liquid=plateau, pair=active.pair, updated=True
+        )
+
+    def offer(self, plateau: Plateau) -> Optional[FilterUpdate]:
+        cfg = self.cfg
+        if self._active is not None:
+            gap = plateau.t_start - self._active.water.t_end
+            if gap < 0 or gap > cfg.filter_liquid_window_seconds:
+                self._active = None
+            else:
+                liquid = self._try_liquid(plateau)
+                if liquid is not None:
+                    return liquid
+
+        if self._is_dose(plateau):
+            self._pending_dose = plateau
+            self._active = None
+            return FilterUpdate(role="dose", dose=plateau)
+
+        dose = self._pending_dose
+        if dose is not None:
+            gap = plateau.t_start - dose.t_end
+            if gap < 0 or gap > cfg.pair_window_seconds:
+                self._pending_dose = None
+                dose = None
+        if dose is None:
+            return None
+
+        water_g = self._qualifies_as_water(plateau, dose)
+        if water_g is None:
+            return None
+
+        self._pending_dose = None
+        _, bloom_g = _water_and_bloom(plateau)
+        timer = round(float(plateau.timer_seconds or 0.0), 1)
+        if timer > 0:
+            pour_seconds = timer
+            pour_start = plateau.timer_started_at
+        else:
+            pour_seconds = round(plateau.duration, 1)
+            if plateau.rise_seconds is not None:
+                pour_start = plateau.t_start - plateau.rise_seconds
+            else:
+                pour_start = plateau.t_start
+        estimate = self.stats.estimate(water_g, dose.value)
+        pair = BrewPair(
+            dose=dose.value,
+            dose_at=dose.t_end,
+            yield_g=estimate,
+            yield_at=plateau.t_end,
+            pour_seconds=pour_seconds,
+            kind="filter",
+            water_g=round(water_g, 2),
+            bloom_g=bloom_g,
+            timer_seconds=timer,
+            yield_source="estimated",
+            pour_start=pour_start,
+            pour_end=plateau.t_end,
+        )
+        self._active = _ActiveFilter(
+            dose=dose,
+            water=plateau,
+            pair=pair,
+            dose_g=dose.value,
+            water_g=water_g,
+        )
+        return FilterUpdate(role="water", dose=dose, water=plateau, pair=pair)

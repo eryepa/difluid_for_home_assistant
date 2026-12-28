@@ -44,6 +44,7 @@ Sample = brew_detect.Sample
 
 WEIGHT_SUFFIX = "_weight"
 FLOW_SUFFIX = "_flow_rate"
+TIMER_SUFFIX = "_timer"
 
 #: How often to re-emit a held reading when reconstructing the stream, and how far
 #: to carry one forward before accepting that the stream really did stop.  The scale
@@ -65,7 +66,9 @@ def parse_ts(raw: str) -> float:
     return datetime.fromisoformat(raw).timestamp()
 
 
-def zero_order_hold(readings, period: float = ZOH_PERIOD, max_fill: float = ZOH_MAX_FILL):
+def zero_order_hold(
+    readings, period: float = ZOH_PERIOD, max_fill: float = ZOH_MAX_FILL
+):
     """Reconstruct the live stream from change-point-only recorder history.
 
     The recorder collapses consecutive identical readings, so beans held on the
@@ -128,6 +131,39 @@ def flow_readings(rows: list[dict]) -> list[tuple[float, float]]:
         except ValueError:
             continue
     return out
+
+
+def timer_readings(rows: list[dict]) -> list[tuple[float, float]]:
+    """Collect ``(t, timer)`` for the timer entity, oldest first.
+
+    The scale reports its timer as a whole number of seconds and the recorder keeps
+    only the changes.  Holding the last reading forward is the same zero-order hold
+    the flow entity uses; unavailable rows are skipped because the weight stream's
+    own break already resets the detector around them.
+    """
+    out: list[tuple[float, float]] = []
+    for row in rows:
+        if not row["entity_id"].endswith(TIMER_SUFFIX):
+            continue
+        state = row["state"]
+        if state in ("unavailable", "unknown", "", None):
+            continue
+        try:
+            out.append((parse_ts(row["ts"]), float(state)))
+        except ValueError:
+            continue
+    return out
+
+
+def with_timer(stream, timers: list[tuple[float, float]]):
+    """Attach the timer reading that was current at each ``(t, weight, flow)``."""
+    held = 0.0
+    idx = 0
+    for t, weight, flow in stream:
+        while idx < len(timers) and timers[idx][0] <= t:
+            held = timers[idx][1]
+            idx += 1
+        yield t, weight, flow, held
 
 
 def with_flow(stream, flows: list[tuple[float, float]]):
@@ -217,6 +253,7 @@ def main() -> int:
 
     rows = load_rows(args.csv_path)
     flows = flow_readings(rows)
+    timers = timer_readings(rows)
 
     plateaus = 0
     pairs = 0
@@ -227,20 +264,22 @@ def main() -> int:
             print(
                 f"{stamp}  {kind:>5}  {plateau.value:7.1f} g  "
                 f"hold {plateau.duration:5.1f} s  rise {format_rise(plateau)}  "
-                f"peak flow {plateau.peak_flow:4.1f}"
+                f"peak flow {plateau.peak_flow:4.1f}  "
+                f"timer {plateau.timer_seconds:5.1f} s"
             )
         if pair is not None:
             print(
-                f"    -> PAIR  dose {pair.dose:.1f} g  yield {pair.yield_g:.1f} g  "
-                f"ratio 1:{pair.ratio:.2f}"
+                f"    -> PAIR  {pair.kind}  dose {pair.dose:.1f} g  "
+                f"yield {pair.yield_g:.1f} g  ratio 1:{pair.ratio:.2f}"
             )
 
-    for ts, weight, flow in with_flow(zero_order_hold(weight_readings(rows)), flows):
+    stream = with_flow(zero_order_hold(weight_readings(rows)), flows)
+    for ts, weight, flow, timer in with_timer(stream, timers):
         if weight is None:
             closed = detector.flush()
             detector.reset()
         else:
-            closed = detector.feed(Sample(t=ts, weight=weight, flow=flow))
+            closed = detector.feed(Sample(t=ts, weight=weight, flow=flow, timer=timer))
         if closed is not None:
             plateaus += 1
             kind, pair = pairer.offer(closed)

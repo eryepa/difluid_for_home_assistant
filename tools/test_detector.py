@@ -93,18 +93,26 @@ def run(csv_path: Path, detail: bool = False, config=None):
     # production varies it — and it is the reason the two paths share this code
     # instead of each reconstructing the stream their own way.
     flows = replay_brew.flow_readings(rows)
-    for ts, weight, flow in replay_brew.with_flow(_stream(rows), flows):
+    timers = replay_brew.timer_readings(rows)
+    stream = replay_brew.with_flow(_stream(rows), flows)
+    for ts, weight, flow, timer in replay_brew.with_timer(stream, timers):
         if weight is None:
             absorb(detector.flush())
             detector.reset()
             continue
-        absorb(detector.feed(brew_detect.Sample(t=ts, weight=weight, flow=flow)))
+        absorb(
+            detector.feed(
+                brew_detect.Sample(t=ts, weight=weight, flow=flow, timer=timer)
+            )
+        )
     absorb(detector.flush())
     return (events, pairs, weighings) if detail else (events, pairs)
 
 
 def check(name: str, condition: bool, detail: str = "") -> bool:
-    print(f"  {'PASS' if condition else 'FAIL'}  {name}{'  ' + detail if detail else ''}")
+    print(
+        f"  {'PASS' if condition else 'FAIL'}  {name}{'  ' + detail if detail else ''}"
+    )
     return condition
 
 
@@ -171,7 +179,9 @@ def main() -> int:
             f"dose {pair.dose}",
         )
         ok &= check("yield 37.5 g", abs(pair.yield_g - 37.5) < 0.05, f"{pair.yield_g}")
-        ok &= check("ratio about 1:2.04", abs(pair.ratio - 2.04) < 0.02, f"{pair.ratio:.3f}")
+        ok &= check(
+            "ratio about 1:2.04", abs(pair.ratio - 2.04) < 0.02, f"{pair.ratio:.3f}"
+        )
 
     print("\nlost_shot.csv — the real 2026-08-10 19:47 cup that went unreported")
     events, pairs, weighings = run(HERE / "testdata" / "lost_shot.csv", detail=True)
@@ -190,7 +200,8 @@ def main() -> int:
         # corrected, not because the detector changed.
         ok &= check(
             "pair is dose 18.0 g / yield 36.7 g, ratio about 1:2.04",
-            abs(p.dose - 18.0) < 0.05 and abs(p.yield_g - 36.7) < 0.1
+            abs(p.dose - 18.0) < 0.05
+            and abs(p.yield_g - 36.7) < 0.1
             and abs(p.ratio - 2.04) < 0.02,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -263,7 +274,8 @@ def main() -> int:
         and settled.final_hold_seconds >= brew_detect.DetectorConfig().stable_seconds
         and len(settled.steps) == 1,
         f"steps {settled.steps} final hold {settled.final_hold_seconds:.2f} s"
-        if settled else "no weighing",
+        if settled
+        else "no weighing",
     )
     # Measured, not guessed: pulling the lift-off earlier keeps reporting 38.4 down to
     # a shift of 1.5 s and flips to 38.1 at 1.8 s.  That flip is NOT this suite's
@@ -288,7 +300,8 @@ def main() -> int:
         p = pairs[0]
         ok &= check(
             "pair is dose 18.2 g / yield ~37.5 g, ratio about 1:2.06",
-            abs(p.dose - 18.2) < 0.05 and abs(p.yield_g - 37.5) < 0.2
+            abs(p.dose - 18.2) < 0.05
+            and abs(p.yield_g - 37.5) < 0.2
             and abs(p.ratio - 2.06) < 0.03,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -310,7 +323,8 @@ def main() -> int:
         p = pairs[0]
         ok &= check(
             "pair is the real shot: dose 18.1 g / yield 37.7 g, ratio about 1:2.08",
-            abs(p.dose - 18.1) < 0.1 and abs(p.yield_g - 37.7) < 0.2
+            abs(p.dose - 18.1) < 0.1
+            and abs(p.yield_g - 37.7) < 0.2
             and abs(p.ratio - 2.08) < 0.03,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -332,7 +346,8 @@ def main() -> int:
         p = pairs[0]
         ok &= check(
             "pair is the real shot: dose 18.2 g / yield 53.5 g, ratio about 1:2.94",
-            abs(p.dose - 18.2) < 0.1 and abs(p.yield_g - 53.5) < 0.2
+            abs(p.dose - 18.2) < 0.1
+            and abs(p.yield_g - 53.5) < 0.2
             and abs(p.ratio - 2.94) < 0.03,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -378,7 +393,8 @@ def main() -> int:
     rises = [w.rise_seconds for w in doses]
     ok &= check(
         "the two are told apart by rise, not by a hair of hold time",
-        len(doses) == 2 and all(r is not None for r in rises)
+        len(doses) == 2
+        and all(r is not None for r in rises)
         and abs(rises[0] - rises[1]) > 4.0
         and abs(doses[0].duration - doses[1].duration) < 6.0,
         f"rise {[r if r is None else round(r, 1) for r in rises]} "
@@ -403,7 +419,8 @@ def main() -> int:
         ok &= check(
             "pair is dose 18.0 g / yield 37.0 g, ratio about 1:2.06 — not the "
             "1:1.67 the fragment produced",
-            abs(p.dose - 18.0) < 0.1 and abs(p.yield_g - 37.0) < 0.2
+            abs(p.dose - 18.0) < 0.1
+            and abs(p.yield_g - 37.0) < 0.2
             and abs(p.ratio - 2.06) < 0.03,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -456,8 +473,7 @@ def main() -> int:
     # did.  An unknown arrival must not be scored as a set-down one.
     ok &= check(
         "and it wins despite being held for less time than the holder",
-        beans is not None and holder is not None
-        and beans.duration < holder.duration,
+        beans is not None and holder is not None and beans.duration < holder.duration,
         f"hold {[(round(w.value, 1), round(w.duration, 1)) for w in candidates]}",
     )
     ok &= check("one pair", len(pairs) == 1, f"{len(pairs)}")
@@ -466,7 +482,8 @@ def main() -> int:
         ok &= check(
             "pair is the beans: dose 18.0 g / yield 37.0 g, ratio about 1:2.06 — "
             "not the holder's 1:1.92",
-            abs(p.dose - 18.0) < 0.1 and abs(p.yield_g - 37.0) < 0.2
+            abs(p.dose - 18.0) < 0.1
+            and abs(p.yield_g - 37.0) < 0.2
             and abs(p.ratio - 2.06) < 0.03,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -508,7 +525,8 @@ def main() -> int:
         ok &= check(
             "pair is dose 18.0 g / yield 38.4 g, ratio about 1:2.13 — not the "
             "1:2.00 the stale step produced",
-            abs(p.dose - 18.0) < 0.1 and abs(p.yield_g - 38.4) < 0.2
+            abs(p.dose - 18.0) < 0.1
+            and abs(p.yield_g - 38.4) < 0.2
             and abs(p.ratio - 2.13) < 0.03,
             f"dose {p.dose} yield {p.yield_g} ratio {p.ratio:.3f}",
         )
@@ -564,8 +582,10 @@ def main() -> int:
     ok &= check(
         "and the two are told apart by flow alone — both are held well past the 30 s "
         "the rule also asks for",
-        dose_w is not None and pour_w is not None
-        and dose_w.duration >= 30.0 and pour_w.duration >= 30.0,
+        dose_w is not None
+        and pour_w is not None
+        and dose_w.duration >= 30.0
+        and pour_w.duration >= 30.0,
         f"hold {round(dose_w.duration, 1) if dose_w else None} / "
         f"{round(pour_w.duration, 1) if pour_w else None} s",
     )
@@ -581,9 +601,13 @@ def main() -> int:
     widened.dose_max = 30.0
     print("\nboth again with dose_max widened to 30 g — the overlap a user can create")
     events, _ = run(HERE / "testdata" / "overlap_dose.csv", config=widened)
-    ok &= check("the ground-on 25.0 g is still a dose", ("dose", 25.0) in events, str(events))
+    ok &= check(
+        "the ground-on 25.0 g is still a dose", ("dose", 25.0) in events, str(events)
+    )
     events, _ = run(HERE / "testdata" / "overlap_pour.csv", config=widened)
-    ok &= check("the poured 25.0 g is still a yield", ("yield", 25.0) in events, str(events))
+    ok &= check(
+        "the poured 25.0 g is still a yield", ("yield", 25.0) in events, str(events)
+    )
 
     # The morning of 2026-08-21, whole and unedited: a real brew that reported nothing.
     #
@@ -609,12 +633,18 @@ def main() -> int:
         ("dose", 18.2) in events,
         str(events),
     )
-    ok &= check("the pour is the 40.5 g that stood when the cup left", ("yield", 40.5) in events, str(events))
+    ok &= check(
+        "the pour is the 40.5 g that stood when the cup left",
+        ("yield", 40.5) in events,
+        str(events),
+    )
     ok &= check("one pair", len(pairs) == 1, str(len(pairs)))
     ok &= check(
         "pair is dose 18.2 g / yield 40.5 g, ratio about 1:2.23",
         bool(pairs) and (pairs[0].dose, pairs[0].yield_g) == (18.2, 40.5),
-        f"dose {pairs[0].dose} yield {pairs[0].yield_g} ratio {pairs[0].ratio:.3f}" if pairs else "no pair",
+        f"dose {pairs[0].dose} yield {pairs[0].yield_g} ratio {pairs[0].ratio:.3f}"
+        if pairs
+        else "no pair",
     )
     ok &= check(
         "the -35 g portafilter resting on the scale never became an event of its own",
@@ -623,9 +653,305 @@ def main() -> int:
     )
 
     ok &= check_totals()
+    ok &= check_filter()
 
     print("\nOK" if ok else "\nFAILED")
     return 0 if ok else 1
+
+
+def run_filter(csv_path: Path, config=None, pour_over: bool = False):
+    detector = brew_detect.BrewDetector(config)
+    filter_pairer = brew_detect.FilterPairer(config)
+    updates, plateaus = [], []
+
+    with csv_path.open(newline="") as fh:
+        rows = sorted(csv.DictReader(fh), key=lambda r: r["ts"])
+
+    def absorb(plateau):
+        if plateau is None:
+            return
+        plateaus.append(plateau)
+        update = filter_pairer.offer(plateau)
+        if update is not None:
+            updates.append(update)
+
+    flows = replay_brew.flow_readings(rows)
+    timers = replay_brew.timer_readings(rows)
+    stream = replay_brew.with_flow(_stream(rows), flows)
+    for ts, weight, flow, timer in replay_brew.with_timer(stream, timers):
+        if weight is None:
+            absorb(detector.flush())
+            detector.reset()
+            continue
+        absorb(
+            detector.feed(
+                brew_detect.Sample(
+                    t=ts,
+                    weight=weight,
+                    flow=flow,
+                    timer=timer,
+                    auto_detect=pour_over,
+                    auto_stop=pour_over,
+                )
+            )
+        )
+    absorb(detector.flush())
+    return updates, plateaus, filter_pairer
+
+
+def weighing(
+    value,
+    t,
+    duration=10.0,
+    steps=None,
+    timer=0.0,
+    pour_over=False,
+    rise=3.0,
+):
+    return brew_detect.Plateau(
+        value=value,
+        t_start=t,
+        t_end=t + duration,
+        rise_seconds=rise,
+        steps=tuple(steps if steps is not None else [value]),
+        timer_seconds=timer,
+        pour_over=pour_over,
+        timer_started_at=t if timer > 0 else None,
+    )
+
+
+def filter_cycle(
+    dose=15.0,
+    water_steps=(45.0, 250.0),
+    water_value=None,
+    duration=150.0,
+    timer=120.0,
+    pour_over=False,
+    liquid_stages=(),
+    stats=None,
+):
+    pairer = brew_detect.FilterPairer(stats=stats)
+    updates = []
+    updates.append(pairer.offer(weighing(dose, 0.0, duration=12.0)))
+    water_value = max(water_steps) if water_value is None else water_value
+    water = weighing(
+        water_value,
+        60.0,
+        duration=duration,
+        steps=water_steps,
+        timer=timer,
+        pour_over=pour_over,
+    )
+    updates.append(pairer.offer(water))
+    t = 60.0 + duration + 30.0
+    for stage in liquid_stages:
+        updates.append(pairer.offer(weighing(stage, t, duration=20.0, steps=[stage])))
+        t += 60.0
+    return [u for u in updates if u is not None], pairer
+
+
+def check_filter() -> bool:
+    print("\nfilter — today's pour-over fixture and synthetic rules")
+    ok = True
+    updates, plateaus, fp = run_filter(HERE / "testdata" / "filter_2026_12_28.csv")
+    roles = [u.role for u in updates]
+    ok &= check(
+        "today's fixture: dose, water and liquid are recognised once",
+        roles == ["dose", "water", "liquid"],
+        str(roles),
+    )
+    water_update = next((u for u in updates if u.role == "water"), None)
+    liquid_update = next((u for u in updates if u.role == "liquid"), None)
+    if water_update and water_update.pair:
+        p = water_update.pair
+        ok &= check(
+            "filter water is 254.1 g, bloom ~47 g, timer 229 s",
+            abs((p.water_g or 0.0) - 254.1) < 0.05
+            and p.bloom_g is not None
+            and 46.5 <= p.bloom_g <= 48.0
+            and p.timer_seconds == 229.0,
+            f"water {p.water_g} bloom {p.bloom_g} timer {p.timer_seconds}",
+        )
+        ok &= check(
+            "yield before the liquid weighing is water - 2*dose",
+            abs(p.yield_g - 224.1) < 0.01 and p.yield_source == "estimated",
+            f"{p.yield_g} ({p.yield_source})",
+        )
+    else:
+        ok &= check("filter water pair exists", False)
+    if liquid_update and liquid_update.pair:
+        p = liquid_update.pair
+        ok &= check(
+            "measured liquid 215 g gives 1:14.3 and source measured",
+            abs(p.yield_g - 215.0) < 0.01
+            and round(p.ratio, 1) == 14.3
+            and p.yield_source == "measured"
+            and abs((p.pour_seconds or 0.0) - 229.0) < 0.01,
+            f"yield {p.yield_g} ratio {p.ratio:.2f} source {p.yield_source}",
+        )
+    else:
+        ok &= check("filter liquid update exists", False)
+    ok &= check(
+        "timer lives on the pour only, not on the dose, prep or liquid",
+        [p.timer_seconds for p in plateaus if abs(p.value - 92.1) < 0.1] == [229.0]
+        and all(p.timer_seconds == 0.0 for p in plateaus if abs(p.value - 92.1) >= 0.1),
+        str([(round(p.value, 1), p.timer_seconds) for p in plateaus]),
+    )
+    ok &= check(
+        "the measured pair teaches the retention coefficient",
+        abs(fp.stats.retention - (254.1 - 215.0) / 15.0) < 0.001
+        and fp.stats.samples == 1,
+        f"k={fp.stats.retention:.3f} samples={fp.stats.samples}",
+    )
+
+    morning_updates, _, _ = run_filter(HERE / "testdata" / "morning_2026_12_28.csv")
+    ok &= check(
+        "the 07:45 morning session (31.5 -> 117.9 g) is not filter",
+        not any(
+            u.role in ("water", "liquid") or u.pair is not None for u in morning_updates
+        ),
+        str([u.role for u in morning_updates]),
+    )
+
+    print("\nfilter — synthetic")
+    for label, steps, dose, expect_bloom in (
+        ("30 g dose, one-stage bloom", (60.0, 450.0), 30.0, 60.0),
+        ("two-stage bloom", (20.0, 45.0, 250.0), 15.0, 45.0),
+        ("multiple water pours", (45.0, 150.0, 250.0), 15.0, 45.0),
+    ):
+        updates, _ = filter_cycle(dose=dose, water_steps=steps, timer=90.0)
+        water_update = next((u for u in updates if u.role == "water"), None)
+        pair = water_update.pair if water_update else None
+        ok &= check(
+            label,
+            pair is not None
+            and pair.dose == dose
+            and abs((pair.water_g or 0.0) - steps[-1]) < 0.01
+            and pair.bloom_g is not None
+            and abs(pair.bloom_g - expect_bloom) < 0.01,
+            f"dose {getattr(pair, 'dose', None)} water {getattr(pair, 'water_g', None)} "
+            f"bloom {getattr(pair, 'bloom_g', None)}",
+        )
+
+    updates, pairer = filter_cycle(
+        dose=15.0,
+        water_steps=(45.0, 250.0),
+        timer=90.0,
+        liquid_stages=(100.0, 115.0),
+    )
+    liquid_updates = [u for u in updates if u.role == "liquid"]
+    ok &= check(
+        "liquid weighed in two stages sums to 215 g",
+        len(liquid_updates) == 2
+        and abs(liquid_updates[-1].pair.yield_g - 215.0) < 0.01
+        and liquid_updates[-1].pair.yield_source == "measured",
+        str([(u.pair.yield_g, u.pair.yield_source) for u in liquid_updates]),
+    )
+    ok &= check(
+        "two-stage liquid updates the coefficient without double counting",
+        pairer.stats.samples == 1 and abs(pairer.stats.total_yield_g - 215.0) < 0.01,
+        f"samples {pairer.stats.samples} yield {pairer.stats.total_yield_g}",
+    )
+
+    updates, pairer = filter_cycle(dose=15.0, water_steps=(45.0, 250.0), timer=90.0)
+    pair = next((u.pair for u in updates if u.role == "water"), None)
+    ok &= check(
+        "skipping step 4 leaves an estimated yield",
+        pair is not None
+        and pair.yield_source == "estimated"
+        and abs(pair.yield_g - (250.0 - 2.0 * 15.0)) < 0.01
+        and pairer.stats.samples == 0,
+        f"yield {getattr(pair, 'yield_g', None)} source {getattr(pair, 'yield_source', None)}",
+    )
+
+    stats = brew_detect.FilterYieldStats()
+    stats.observe(15.0, 254.1, 215.0)
+    updates, _ = filter_cycle(
+        dose=15.0, water_steps=(45.0, 254.1), timer=90.0, stats=stats
+    )
+    pair = next((u.pair for u in updates if u.role == "water"), None)
+    ok &= check(
+        "a skipped liquid weighing uses the learned coefficient",
+        pair is not None
+        and abs(pair.yield_g - (254.1 - stats.retention * 15.0)) < 0.01
+        and abs(pair.yield_g - 215.0) < 0.05,
+        f"yield {getattr(pair, 'yield_g', None)} k={stats.retention:.3f}",
+    )
+
+    updates, _ = filter_cycle(
+        dose=15.0, water_steps=(45.0, 250.0), timer=0.0, duration=70.0
+    )
+    ok &= check(
+        "a no-timer filter brew is recognised by shape",
+        any(u.role == "water" for u in updates),
+        str([u.role for u in updates]),
+    )
+    updates, _ = filter_cycle(
+        dose=15.0, water_steps=(45.0, 250.0), timer=0.0, duration=30.0
+    )
+    ok &= check(
+        "a short no-timer pour is not filter",
+        not any(u.role == "water" for u in updates),
+        str([u.role for u in updates]),
+    )
+    updates, _ = filter_cycle(
+        dose=20.0,
+        water_steps=(136.0, 242.0, 374.0, 264.0),
+        water_value=264.0,
+        timer=0.0,
+        duration=116.0,
+    )
+    ok &= check(
+        "a rinsing/prep weighing is not filter",
+        not any(u.role == "water" for u in updates),
+        str([u.role for u in updates]),
+    )
+    updates, _ = filter_cycle(
+        dose=15.0,
+        water_steps=(45.0, 250.0),
+        timer=50.0,
+        duration=50.0,
+        pour_over=True,
+    )
+    ok &= check(
+        "Pour Over mode relaxes a marginal timer, softly",
+        any(u.role == "water" for u in updates),
+        str([u.role for u in updates]),
+    )
+    updates, _ = filter_cycle(
+        dose=15.0,
+        water_steps=(45.0, 250.0),
+        timer=50.0,
+        duration=50.0,
+        pour_over=False,
+    )
+    ok &= check(
+        "Manual mode does not get the Pour Over relaxation",
+        not any(u.role == "water" for u in updates),
+        str([u.role for u in updates]),
+    )
+
+    pairer = brew_detect.BrewPairer()
+    pairer.offer(weighing(18.0, 0.0, duration=12.0))
+    ok &= check(
+        "92.1, 254 and 215 g never become espresso yields",
+        all(
+            pairer.offer(weighing(v, 60.0, duration=30.0))[1] is None
+            for v in (92.1, 254.0, 215.0)
+        ),
+    )
+
+    import dataclasses
+
+    stored, problems = brew_detect.FilterYieldStats.from_stored(
+        dataclasses.asdict(stats)
+    )
+    ok &= check(
+        "the filter yield coefficient survives a Store round-trip",
+        (stored, problems) == (stats, []),
+        f"{stored} / {problems}",
+    )
+    return ok
 
 
 def check_totals() -> bool:
@@ -728,9 +1054,7 @@ def check_totals() -> bool:
         f"only in one of the two: {declared ^ stored_names or 'none'}",
     )
 
-    round_tripped, problems = brew_detect.BrewTotals.from_stored(
-        dataclasses.asdict(t)
-    )
+    round_tripped, problems = brew_detect.BrewTotals.from_stored(dataclasses.asdict(t))
     ok &= check(
         "a clean snapshot comes back identical and complains about nothing",
         (round_tripped, problems) == (t, []),
@@ -755,7 +1079,8 @@ def check_totals() -> bool:
     )
     ok &= check(
         "one unreadable value is reported and does not take the rest of the record with it",
-        (broken.brews_at_period_start, [n for n, _ in problems]) == (5, ["total_dose_g"]),
+        (broken.brews_at_period_start, [n for n, _ in problems])
+        == (5, ["total_dose_g"]),
         f"{broken} / {problems}",
     )
 

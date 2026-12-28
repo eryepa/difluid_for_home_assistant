@@ -33,10 +33,12 @@ from .coordinator_r2 import DifluidR2Coordinator, R2Data
 
 CHART_POINTS = 20
 
+
 @dataclass(frozen=True)
 class DifluidSensorDescription(SensorEntityDescription):
     value_fn: Callable = lambda _: None
     icon_fn: Callable | None = None
+
 
 def _battery_icon(d) -> str | None:
     """Show a lightning-bolt (charging) battery icon while charging.
@@ -53,6 +55,7 @@ def _battery_icon(d) -> str | None:
         return "mdi:battery-charging-outline"
     rounded = min(90, max(20, int(round(level / 10.0) * 10)))
     return f"mdi:battery-charging-{rounded}"
+
 
 MICROBALANCE_SENSORS: tuple[DifluidSensorDescription, ...] = (
     DifluidSensorDescription(
@@ -98,26 +101,51 @@ MICROBALANCE_SENSORS: tuple[DifluidSensorDescription, ...] = (
     ),
 )
 
+
 @dataclass(frozen=True)
 class DifluidBrewSensorDescription(SensorEntityDescription):
     value_fn: Callable = lambda _: None
     attrs_fn: Callable | None = None
     ticks: bool = False
 
-def _weigh_attrs(event) -> dict:
-    if event is None:
-        return {}
-    rise = event.rise_seconds
-    return {
-        "detected_at": dt_util.utc_from_timestamp(event.at).isoformat(),
-        "plateau_seconds": event.hold_seconds,
-        "rise_seconds": None if rise is None else round(float(rise), 1),
-        "steps": event.steps,
-    }
 
 def _iso(timestamp: float) -> str | None:
     """A POSIX timestamp as an ISO string, or None if it was never set."""
     return dt_util.utc_from_timestamp(timestamp).isoformat() if timestamp else None
+
+
+def _weigh_attrs(event) -> dict:
+    if event is None:
+        return {}
+    rise = event.rise_seconds
+    attrs = {
+        "detected_at": dt_util.utc_from_timestamp(event.at).isoformat(),
+        "plateau_seconds": event.hold_seconds,
+        "rise_seconds": None if rise is None else round(float(rise), 1),
+        "steps": event.steps,
+        "kind": getattr(event, "kind", "espresso") or "espresso",
+        "timer": round(float(getattr(event, "timer_seconds", 0.0) or 0.0), 1),
+        "water": getattr(event, "water_g", None),
+        "bloom": getattr(event, "bloom_g", None),
+    }
+    started = getattr(event, "started_at", None)
+    if started:
+        attrs["started_at"] = _iso(started)
+    return attrs
+
+
+def _pair_attrs(pair) -> dict:
+    if pair is None:
+        return {}
+    return {
+        "paired_at": dt_util.utc_from_timestamp(pair.yield_at).isoformat(),
+        "kind": pair.kind,
+        "water": pair.water_g,
+        "bloom": pair.bloom_g,
+        "timer": pair.timer_seconds,
+        "yield_source": pair.yield_source,
+    }
+
 
 def _period_attrs(session) -> dict:
     """When the current period began and how long it has been running.
@@ -139,6 +167,7 @@ def _period_attrs(session) -> dict:
         "period_started": _iso(started),
         "elapsed_days": round(max(0.0, now - started) / 86400.0, 2),
     }
+
 
 BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
     DifluidBrewSensorDescription(
@@ -175,11 +204,7 @@ BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
         icon="mdi:coffee",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda s: round(s.last_pair.dose, 2) if s.last_pair else None,
-        attrs_fn=lambda s: (
-            {"paired_at": dt_util.utc_from_timestamp(s.last_pair.yield_at).isoformat()}
-            if s.last_pair
-            else {}
-        ),
+        attrs_fn=lambda s: _pair_attrs(s.last_pair),
     ),
     DifluidBrewSensorDescription(
         key="brew_yield",
@@ -191,11 +216,7 @@ BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
         icon="mdi:cup",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda s: round(s.last_pair.yield_g, 2) if s.last_pair else None,
-        attrs_fn=lambda s: (
-            {"paired_at": dt_util.utc_from_timestamp(s.last_pair.yield_at).isoformat()}
-            if s.last_pair
-            else {}
-        ),
+        attrs_fn=lambda s: _pair_attrs(s.last_pair),
     ),
     DifluidBrewSensorDescription(
         key="brew_ratio",
@@ -209,9 +230,7 @@ BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
             {
                 "dose": round(s.last_pair.dose, 2),
                 "yield": round(s.last_pair.yield_g, 2),
-                "paired_at": dt_util.utc_from_timestamp(
-                    s.last_pair.yield_at
-                ).isoformat(),
+                **_pair_attrs(s.last_pair),
             }
             if s.last_pair
             else {}
@@ -231,7 +250,11 @@ BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
                 "measured_at": dt_util.utc_from_timestamp(
                     s.last_measurement.measured_at
                 ).isoformat(),
-                "brew_at": dt_util.utc_from_timestamp(s.last_measurement.at).isoformat(),
+                "brew_at": dt_util.utc_from_timestamp(
+                    s.last_measurement.at
+                ).isoformat(),
+                "kind": s.last_measurement.kind,
+                "yield_source": s.last_measurement.yield_source,
             }
             if s.last_measurement
             else {}
@@ -252,10 +275,16 @@ BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
                 "yield": s.last_measurement.yield_g,
                 "tds": s.last_measurement.tds,
                 "ratio": (
-                    None if s.last_measurement.ratio is None
+                    None
+                    if s.last_measurement.ratio is None
                     else round(s.last_measurement.ratio, 2)
                 ),
                 "seconds": s.last_measurement.seconds,
+                "kind": s.last_measurement.kind,
+                "yield_source": s.last_measurement.yield_source,
+                "water": None if s.last_pair is None else s.last_pair.water_g,
+                "bloom": None if s.last_pair is None else s.last_pair.bloom_g,
+                "timer": None if s.last_pair is None else s.last_pair.timer_seconds,
                 "brew_at": dt_util.utc_from_timestamp(
                     s.last_measurement.at
                 ).isoformat(),
@@ -268,9 +297,15 @@ BREW_SENSORS: tuple[DifluidBrewSensorDescription, ...] = (
                 "measured_brews": len(s.measurements),
                 "points": [
                     [
-                        round(m.at, 1), m.ext, m.tds,
+                        round(m.at, 1),
+                        m.ext,
+                        m.tds,
                         None if m.ratio is None else round(m.ratio, 2),
-                        m.dose, m.yield_g, m.seconds, round(m.measured_at, 1),
+                        m.dose,
+                        m.yield_g,
+                        m.seconds,
+                        round(m.measured_at, 1),
+                        m.kind,
                     ]
                     for m in s.measurements[-CHART_POINTS:]
                 ],
@@ -399,6 +434,7 @@ R2_SENSORS: tuple[DifluidSensorDescription, ...] = (
     ),
 )
 
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -420,14 +456,11 @@ async def async_setup_entry(
         return
 
     if device_type == DEVICE_TYPE_R2:
-        async_add_entities(
-            DifluidR2Sensor(held, desc, entry) for desc in R2_SENSORS
-        )
+        async_add_entities(DifluidR2Sensor(held, desc, entry) for desc in R2_SENSORS)
         return
 
     entities: list = [
-        DifluidMicrobalanceSensor(held, desc, entry)
-        for desc in MICROBALANCE_SENSORS
+        DifluidMicrobalanceSensor(held, desc, entry) for desc in MICROBALANCE_SENSORS
     ]
 
     device_info = DeviceInfo(
@@ -438,6 +471,7 @@ async def async_setup_entry(
     )
     entities.append(await DifluidVersionSensor.async_create(hass, entry, device_info))
     async_add_entities(entities)
+
 
 class DifluidMicrobalanceSensor(
     CoordinatorEntity[DifluidMicrobalanceCoordinator], SensorEntity
@@ -481,6 +515,7 @@ class DifluidMicrobalanceSensor(
     def available(self) -> bool:
         client = self.coordinator._client
         return client is not None and client.is_connected
+
 
 class DifluidBrewSensor(SensorEntity):
     """A detected dose / pour / ratio.
@@ -528,6 +563,7 @@ class DifluidBrewSensor(SensorEntity):
         attrs_fn = self.entity_description.attrs_fn
         return attrs_fn(self._session) if attrs_fn else {}
 
+
 class DifluidBrewRateSensor(DifluidBrewSensor):
     """A per-day average, which goes stale without anyone touching the scale.
 
@@ -553,6 +589,7 @@ class DifluidBrewRateSensor(DifluidBrewSensor):
     @callback
     def _tick(self, _now) -> None:
         self.async_write_ha_state()
+
 
 class DifluidVersionSensor(SensorEntity):
     """Which build of the integration is actually loaded.
@@ -589,6 +626,7 @@ class DifluidVersionSensor(SensorEntity):
     @property
     def available(self) -> bool:
         return True
+
 
 class DifluidR2Sensor(CoordinatorEntity[DifluidR2Coordinator], SensorEntity):
     entity_description: DifluidSensorDescription

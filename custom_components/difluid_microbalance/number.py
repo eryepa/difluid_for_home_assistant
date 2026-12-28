@@ -21,6 +21,7 @@ from .const import (
 )
 from .coordinator import DifluidMicrobalanceCoordinator
 
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -50,6 +51,7 @@ async def async_setup_entry(
         model="Microbalance Ti" if is_ti else "Microbalance",
     )
     async_add_entities([AutoShutdownNumber(coordinator, entry, device_info)])
+
 
 class _MeasuredNumber(NumberEntity):
     """One half of the last measured brew, typed in by hand.
@@ -101,6 +103,7 @@ class _MeasuredNumber(NumberEntity):
         point = self._session.last_measurement
         return None if point is None else getattr(point, self._field)
 
+
 class MeasuredDoseNumber(_MeasuredNumber):
     """What went in, corrected by hand when the detector weighed the wrong thing.
 
@@ -119,6 +122,7 @@ class MeasuredDoseNumber(_MeasuredNumber):
     async def async_set_native_value(self, value: float) -> None:
         self._session.set_measured_dose(value)
 
+
 class MeasuredYieldNumber(_MeasuredNumber):
     """The yield of the brew that was measured last, typed in when the scale missed it.
 
@@ -129,10 +133,11 @@ class MeasuredYieldNumber(_MeasuredNumber):
     _field = "yield_g"
     _attr_name = "Measured Yield"
     _attr_icon = "mdi:cup-outline"
-    _attr_native_max_value = 200
+    _attr_native_max_value = 600
 
     async def async_set_native_value(self, value: float) -> None:
         self._session.set_measured_yield(value)
+
 
 class AutoShutdownNumber(
     CoordinatorEntity[DifluidMicrobalanceCoordinator], NumberEntity, RestoreEntity

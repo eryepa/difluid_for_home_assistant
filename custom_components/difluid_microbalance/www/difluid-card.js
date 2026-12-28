@@ -66,14 +66,32 @@ const pourWindow = (attrs) => {
   if (!attrs) return null;
   const detected = Date.parse(attrs.detected_at);
   const plateau = Number(attrs.plateau_seconds);
-  const rise = attrs.rise_seconds;
   if (!Number.isFinite(detected) || !Number.isFinite(plateau)) return null;
+  if (attrs.kind === "filter") {
+    const started = Date.parse(attrs.started_at);
+    if (!Number.isFinite(started) || started >= detected) return null;
+    const timer = Number(attrs.timer);
+    const pourEnd = detected;
+    const riseStart = started;
+    const minutes = (pourEnd - riseStart) / 1000;
+    return {
+      kind: "filter",
+      start: riseStart - POUR_LEAD_SECONDS * 1000,
+      end: pourEnd,
+      riseStart,
+      pourEnd,
+      riseSeconds: minutes,
+      captionSeconds: Number.isFinite(timer) && timer > 0 ? timer : minutes,
+    };
+  }
+  const rise = attrs.rise_seconds;
   if (rise === null || rise === undefined || !Number.isFinite(Number(rise))) return null;
   const riseSeconds = Number(rise);
   if (riseSeconds <= 0) return null;
   const pourEnd = detected - plateau * 1000;
   const riseStart = pourEnd - riseSeconds * 1000;
   return {
+    kind: "espresso",
     start: riseStart - POUR_LEAD_SECONDS * 1000,
     end: Math.min(
       pourEnd + POUR_TAIL_SECONDS * 1000,
@@ -82,6 +100,7 @@ const pourWindow = (attrs) => {
     riseStart,
     pourEnd,
     riseSeconds,
+    captionSeconds: riseSeconds,
   };
 };
 
@@ -144,6 +163,18 @@ const CONTROL_FRAMES = {
 
 const ESPRESSO_TDS = 3;
 
+const pointKind = (p) => {
+  if (!p) return "espresso";
+  if (p.kind === "filter" || p.kind === "espresso") return p.kind;
+  return Number.isFinite(p.tds) && p.tds < ESPRESSO_TDS ? "filter" : "espresso";
+};
+
+const kindPoints = (points) => {
+  if (!points.length) return [];
+  const kind = pointKind(points[points.length - 1]);
+  return points.filter((p) => pointKind(p) === kind);
+};
+
 /**
  * The frame to draw, widened if need be so that no measured brew falls off it.
  *
@@ -152,7 +183,7 @@ const ESPRESSO_TDS = 3;
  */
 const controlFrame = (points, override) => {
   const last = points.length ? points[points.length - 1] : null;
-  const base = { ...(last && last.tds < ESPRESSO_TDS
+  const base = { ...(last && pointKind(last) === "filter"
     ? CONTROL_FRAMES.filter
     : CONTROL_FRAMES.espresso) };
   if (override && override.length === 4) base.box = override.slice();
@@ -938,7 +969,14 @@ class DifluidPourCard extends HTMLElement {
           (s) => Number.isFinite(s.v) && s.t >= win.start && s.t <= win.end
         )
       : [];
-    return { live: false, t0: win.riseStart, weight, flow, riseSeconds: win.riseSeconds };
+    return {
+      live: false,
+      t0: win.riseStart,
+      weight,
+      flow,
+      riseSeconds: win.riseSeconds,
+      captionSeconds: win.captionSeconds,
+    };
   }
 
   _render(ids) {
@@ -995,19 +1033,28 @@ class DifluidPourCard extends HTMLElement {
       );
     }
 
-    const detectedAt = ((this._hass.states[ids.lastYield] || {}).attributes || {})
-      .detected_at;
+    const lastYieldAttrs =
+      ((this._hass.states[ids.lastYield] || {}).attributes || {});
+    const detectedAt = lastYieldAttrs.detected_at;
 
     const last = series.weight[series.weight.length - 1];
     const brew = series.live
       ? null
-      : pourBrew(this._hass.states[ids.ratio], detectedAt, series.riseSeconds);
+      : pourBrew(
+          this._hass.states[ids.ratio],
+          detectedAt,
+          series.captionSeconds ?? series.riseSeconds,
+        );
     const caption = series.live
       ? `${last.v.toFixed(1)} g · ${secs(last).toFixed(0)} s`
       : brewLabel(brew) || `${last.v.toFixed(1)} g`;
 
     const endAt = series.live ? null : series.riseSeconds;
-    const endWeight = brew && Number.isFinite(brew.yieldG) ? brew.yieldG : last.v;
+    const water = Number(lastYieldAttrs.water);
+    const endWeight =
+      lastYieldAttrs.kind === "filter" && Number.isFinite(water)
+        ? water
+        : brew && Number.isFinite(brew.yieldG) ? brew.yieldG : last.v;
     const endMark = Number.isFinite(endAt) && endAt > 0 && endAt <= xMax
       ? (() => {
           const x = X(series.t0 + endAt * 1000), y = Yw(endWeight);
@@ -1132,8 +1179,13 @@ class DifluidControlCard extends HTMLElement {
     if (!id) return [];
     const attrs = (this._hass.states[id] || {}).attributes || {};
     return (attrs.points || [])
-      .map(([at, ext, tds, ratio, dose, yieldG, seconds, measuredAt]) =>
-        ({ at, ext, tds, ratio, dose, yieldG, seconds, measuredAt }))
+      .map(([at, ext, tds, ratio, dose, yieldG, seconds, measuredAt, kind]) =>
+        ({
+          at, ext, tds, ratio, dose, yieldG, seconds, measuredAt,
+          kind: kind === "filter" || kind === "espresso"
+            ? kind
+            : (Number.isFinite(tds) && tds < ESPRESSO_TDS ? "filter" : "espresso"),
+        }))
       .filter((p) => Number.isFinite(p.tds));
   }
 
@@ -1154,9 +1206,10 @@ class DifluidControlCard extends HTMLElement {
       return;
     }
 
-    const plottable = points.filter((p) => Number.isFinite(p.ext));
+    const shown = kindPoints(points);
+    const plottable = shown.filter((p) => Number.isFinite(p.ext));
     if (!plottable.length) {
-      const p = points[points.length - 1];
+      const p = shown[shown.length - 1] || points[points.length - 1];
       root.innerHTML = `
         <ha-card header="${cardTitle("Extraction", p.at, this._hass)}">
           <div class="empty">

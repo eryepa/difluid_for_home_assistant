@@ -39,6 +39,7 @@ from .const import (
 
 _R2_NONE = "none"
 
+
 def _device_type(service_uuids: list[str]) -> str | None:
     lower = {u.lower() for u in service_uuids}
     if SERVICE_UUID_R2 in lower:
@@ -46,6 +47,7 @@ def _device_type(service_uuids: list[str]) -> str | None:
     if SERVICE_UUID_MICROBALANCE in lower or SERVICE_UUID_MICROBALANCE_TI in lower:
         return DEVICE_TYPE_MICROBALANCE
     return None
+
 
 def _device_type_from_name(name: str) -> str | None:
     """Detect device type from BLE advertisement name.
@@ -60,8 +62,10 @@ def _device_type_from_name(name: str) -> str | None:
         return DEVICE_TYPE_MICROBALANCE
     return None
 
+
 def _discover_type(info: BluetoothServiceInfoBleak) -> str | None:
     return _device_type(info.service_uuids) or _device_type_from_name(info.name or "")
+
 
 class DifluidMicrobalanceConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
@@ -97,7 +101,9 @@ class DifluidMicrobalanceConfigFlow(ConfigFlow, domain=DOMAIN):
         dtype = _discover_type(info) or DEVICE_TYPE_MICROBALANCE
 
         if user_input is not None:
-            is_ti = SERVICE_UUID_MICROBALANCE_TI in {u.lower() for u in info.service_uuids}
+            is_ti = SERVICE_UUID_MICROBALANCE_TI in {
+                u.lower() for u in info.service_uuids
+            }
             return self.async_create_entry(
                 title=info.name or f"DiFluid ({info.address})",
                 data={
@@ -161,17 +167,15 @@ class DifluidMicrobalanceConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="detector",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_SCALE_ENTRY, default=next(iter(scales))
-                    ): vol.In(scales),
+                    vol.Required(CONF_SCALE_ENTRY, default=next(iter(scales))): vol.In(
+                        scales
+                    ),
                     vol.Optional(CONF_R2_ENTRY, default=_R2_NONE): vol.In(r2s),
                 }
             ),
         )
 
-    async def async_step_import(
-        self, import_data: dict[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:
         """Create the detector entry for an install that predates it.
 
         Started by the scale's own setup when it finds detector thresholds still
@@ -222,9 +226,12 @@ class DifluidMicrobalanceConfigFlow(ConfigFlow, domain=DOMAIN):
             dtype = (_discover_type(info) if info else None) or DEVICE_TYPE_MICROBALANCE
             is_ti = (
                 SERVICE_UUID_MICROBALANCE_TI in {u.lower() for u in info.service_uuids}
-                if info else False
+                if info
+                else False
             )
-            title = (info.name if info and info.name else None) or f"DiFluid ({address})"
+            title = (
+                info.name if info and info.name else None
+            ) or f"DiFluid ({address})"
             return self.async_create_entry(
                 title=title,
                 data={
@@ -287,6 +294,7 @@ class DifluidMicrobalanceConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+
 ERROR_RANGE_ORDER = "invalid_range_order"
 
 _OPTION_RANGES: dict[str, tuple[float, float]] = {
@@ -305,6 +313,17 @@ _OPTION_RANGES: dict[str, tuple[float, float]] = {
     "ratio_min": (0.01, 50.0),
     "ratio_max": (0.01, 50.0),
     "gap_reset_seconds": (0.5, 3600.0),
+    "filter_dose_min": (0.0, 500.0),
+    "filter_dose_max": (0.0, 500.0),
+    "filter_dose_min_hold_seconds": (0.0, 3600.0),
+    "filter_water_min": (0.0, 1000.0),
+    "filter_timer_min": (0.0, 3600.0),
+    "filter_duration_min": (0.0, 3600.0),
+    "filter_pour_over_duration_seconds": (0.0, 3600.0),
+    "filter_ratio_min": (0.01, 100.0),
+    "filter_ratio_max": (0.01, 100.0),
+    "filter_liquid_min": (0.0, 1000.0),
+    "filter_liquid_window_seconds": (1.0, 86400.0),
 }
 
 _FALLBACK_RANGE = (0.0, 86400.0)
@@ -313,12 +332,16 @@ _ORDERED_PAIRS: tuple[tuple[str, str], ...] = (
     ("dose_min", "dose_max"),
     ("yield_min", "yield_max"),
     ("ratio_min", "ratio_max"),
+    ("filter_dose_min", "filter_dose_max"),
+    ("filter_ratio_min", "filter_ratio_max"),
 )
+
 
 def _field_validator(key: str):
     """voluptuous validator for one tunable: coerce to float, then bounds-check."""
     low, high = _OPTION_RANGES.get(key, _FALLBACK_RANGE)
     return vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+
 
 def _misordered_pairs(values: dict[str, Any]) -> list[tuple[str, str]]:
     """Return the bands in `values` whose low bound is above its high bound."""
@@ -332,6 +355,7 @@ def _misordered_pairs(values: dict[str, Any]) -> list[tuple[str, str]]:
         except (TypeError, ValueError):
             continue
     return bad
+
 
 class DifluidOptionsFlow(OptionsFlow):
     """Tune the dose/pour detector without editing code or redeploying.
@@ -366,9 +390,9 @@ class DifluidOptionsFlow(OptionsFlow):
             default = getattr(defaults, key, None)
             if default is None:
                 continue
-            schema[
-                vol.Optional(key, default=current.get(key, default))
-            ] = _field_validator(key)
+            schema[vol.Optional(key, default=current.get(key, default))] = (
+                _field_validator(key)
+            )
         schema[
             vol.Optional(
                 CONF_RECORD_DATASET, default=current.get(CONF_RECORD_DATASET, False)

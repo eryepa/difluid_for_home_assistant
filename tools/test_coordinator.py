@@ -76,6 +76,29 @@ async def _connect(hass, coordinator, client):
         await coordinator._do_connect()
 
 
+async def test_a_weight_packet_hands_timer_and_mode_to_the_brew_consumer(
+    hass: HomeAssistant,
+) -> None:
+    coordinator = _coordinator(hass)
+    consumer = MagicMock()
+    coordinator.add_brew_consumer(consumer)
+    coordinator.data.auto_detect_timing = True
+    coordinator.data.auto_stop_timing = True
+    payload = (
+        (1500).to_bytes(4, "big", signed=True)
+        + (25).to_bytes(2, "big", signed=True)
+        + (229).to_bytes(2, "big")
+        + b"\x00" * 4
+        + bytes([0])
+    )
+    frame = bytes([0xDF, 0xDF, 0x03, 0x00, len(payload)]) + payload
+    packet = frame + bytes([sum(frame) & 0xFF])
+
+    coordinator._on_notification(None, bytearray(packet))
+
+    consumer.feed.assert_called_once_with(150.0, 2.5, 229, True, True)
+
+
 async def test_a_connect_that_works_leaves_a_usable_client(hass: HomeAssistant) -> None:
     """The control case, so the failure tests below cannot pass by connecting badly."""
     coordinator = _coordinator(hass)

@@ -13,7 +13,7 @@
 
 Связь полностью **локальная**, через BLE. Работает через **ESPHome Bluetooth Proxy** — весы можно держать далеко от сервера HA.
 
-> **В разработке**: распознавание фильтр-кофе (pour-over). Детектор пока рассчитан на эспрессо.
+Детектор распознаёт и эспрессо, и фильтр-кофе (pour-over).
 
 > **Примечание**: новые прошивки шифруют BLE-трафик. Интеграция выполняет облачный handshake DiFluid автоматически — лицензионный ключ не нужен.
 
@@ -87,18 +87,17 @@
 
 ### Microbalance — автоопределение дозы и пролива
 
-Интеграция сама распознаёт на потоке веса, когда ты взвесил зёрна и когда налил чашку, — вводить эти числа руками не нужно.
-
-> **В разработке**: распознавание фильтр-кофе (pour-over). Сейчас детектор рассчитан на эспрессо.
+Интеграция сама распознаёт на потоке веса, когда ты взвесил зёрна и когда налил чашку, — вводить эти числа руками не нужно. Поддерживаются эспрессо и фильтр-кофе (pour-over).
 
 | Объект | Описание |
 |---|---|
-| **Last Dose** | Вес зёрен последнего взвешивания (г). Атрибуты: `detected_at`, `plateau_seconds`, `rise_seconds` |
-| **Last Yield** | Вес напитка последнего пролива (г) |
-| **Brew Ratio** | Отношение пролив/доза последней пары. Атрибуты: `dose`, `yield`, `paired_at` |
+| **Last Dose** | Вес зёрен последнего взвешивания (г). Атрибуты: `detected_at`, `plateau_seconds`, `rise_seconds`, `kind`, `timer`, `water`, `bloom` |
+| **Last Yield** | Вес напитка последнего пролива (г); для фильтра — вес воды в проливе. Те же атрибуты |
+| **Brew Dose / Brew Yield / Brew Ratio** | Доза, выход и отношение последней пары. Атрибуты включают `kind` (`espresso`/`filter`), `water`, `bloom`, `timer`, `yield_source` |
+| **Extraction** | Расчёт экстракции и точки контрольного графика (последним полем `points` хранится `kind`) |
 | **Integration Version** | Диагностический — какая сборка интеграции реально загружена |
 | Число **Measured Dose** | Доза последнего замера, введённая руками. Нужна, когда детектор принял за зёрна что-то другое — например портафильтр, поставленный обратно на весы |
-| Число **Measured Yield** | Выход последнего замера, введённый руками. Нужен, когда BLE отвалился и весы не увидели пролив |
+| Число **Measured Yield** | Выход последнего замера, введённый руками (до 600 г). Нужен, когда BLE отвалился и весы не увидели пролив или когда не взвешивали жидкость фильтра |
 
 Оба числа правят **сохранённый замер** и пересчитывают экстракцию, но не трогают
 счётчик чашек и одометр смолотого: те считают то, что весы действительно взвесили.
@@ -107,7 +106,13 @@
 
 Эти сенсоры **не уходят в `unavailable`** вместе с весами: результат последней чашки остаётся виден и после того, как весы отключились по авто-таймауту.
 
-Как это работает: детектор ищет на потоке участки стабильного веса и делит их по величине — 12–25 г это доза, 25–80 г это пролив. Доза дополнительно обязана продержаться не меньше 10 секунд, иначе портафильтр, поставленный на весы на пару секунд, засчитается как взвешивание зёрен. Пара доза → пролив собирается, если между ними прошло не больше 30 минут и отношение попадает в диапазон 1.2–6.0.
+Как это работает: детектор ищет на потоке участки стабильного веса и делит их по величине — 12–25 г это доза эспрессо, 25–80 г это пролив. Доза дополнительно обязана продержаться не меньше 3 секунд, иначе портафильтр, поставленный на весы на пару секунд, засчитается как взвешивание зёрен. Пара эспрессо доза → пролив собирается, если между ними прошло не больше 30 минут и отношение попадает в диапазон 1.2–6.0.
+
+Фильтр-кофе (pour-over) распознаётся отдельно: доза 12–35 г, вода доливается в один-два этапа заваривания (bloom) и несколькими проливами, а основной признак — таймер весов (от 60 с). Без таймера работает правило по форме: устойчивая ступень воды от 100 г, длительность от 60 с, отношение вода/доза 6–20, а «bloom» меньше половины воды; режим весов `Pour Over` мягко ослабляет порог таймера/длительности, но сам по себе фильтром не делает. Подготовительное/промывочное взвешивание фильтром не считается, эспрессо-пороги не расширены.
+
+Выход фильтра — вес получившейся жидкости (отдельное взвешивание после пролива, в том числе в несколько этапов; вес суммируется). Если жидкость не взвешивали, выход оценивается как `вода − k × доза`, где `k` — среднее удержание воды граммом кофе (старт 2.0 г/г, обновляется по парам с реально измеренной жидкостью). Источник выхода пишется в `yield_source`: `measured`, `estimated` или `manual`; ручной ввод `Measured Yield` заменяет оценку. Экстракция = TDS × выход / доза.
+
+Контрольный график один: на нём показываются точки того типа (`espresso`/`filter`), что и последний замер; старые точки без `kind` классифицируются по TDS (< 3 % — фильтр). График пролива для фильтра строится от старта пролива/таймера, а не от `rise_seconds`.
 
 Событие `difluid_microbalance_brew_detected` выдаётся на шину при каждой собранной паре — его удобно ловить автоматизациями и смотреть в Инструментах разработчика. Отдельное событие `difluid_microbalance_plateau_detected` приходит на каждое найденное плато, включая отброшенные.
 
@@ -266,7 +271,7 @@ All communication is **fully local** via BLE. Works with an **ESPHome Bluetooth 
 
 > **Note**: newer firmware encrypts BLE traffic. The integration handles the DiFluid cloud handshake automatically — no license key required.
 
-> **Work in progress**: filter-coffee (pour-over) detection. The detector currently targets espresso.
+The detector recognises both espresso and filter coffee (pour-over).
 
 ---
 
@@ -338,18 +343,17 @@ Display order: Weight → Flow Rate → Timer → Device Status → Battery.
 
 ### Microbalance — automatic dose and yield detection
 
-The integration works out from the weight stream when you weighed beans and when you pulled a shot, so neither number has to be typed in.
-
-> **Work in progress**: filter-coffee (pour-over) detection. The detector currently targets espresso.
+The integration works out from the weight stream when you weighed beans and when you pulled a shot, so neither number has to be typed in. Espresso and filter coffee (pour-over) are both supported.
 
 | Entity | Description |
 |---|---|
-| **Last Dose** | Bean weight of the last weighing (g). Attributes: `detected_at`, `plateau_seconds`, `rise_seconds` |
-| **Last Yield** | Beverage weight of the last pour (g) |
-| **Brew Ratio** | Yield-to-dose ratio of the last pair. Attributes: `dose`, `yield`, `paired_at` |
+| **Last Dose** | Bean weight of the last weighing (g). Attributes: `detected_at`, `plateau_seconds`, `rise_seconds`, `kind`, `timer`, `water`, `bloom` |
+| **Last Yield** | Beverage weight of the last pour (g); for filter, the water poured. Same attributes |
+| **Brew Dose / Brew Yield / Brew Ratio** | Dose, yield and ratio of the last pair. Attributes include `kind` (`espresso`/`filter`), `water`, `bloom`, `timer`, `yield_source` |
+| **Extraction** | Extraction and control-chart points (`kind` is the last field of each `points` tuple) |
 | **Integration Version** | Diagnostic — which build is actually loaded |
 | **Measured Dose** number | The last measured brew's dose, typed in by hand. For when the detector took something else for the beans — a portafilter set back on the scale, say |
-| **Measured Yield** number | The last measured brew's yield, typed in by hand. For when BLE dropped and the scale never saw the pour |
+| **Measured Yield** number | The last measured brew's yield, typed in by hand (up to 600 g). For when BLE dropped and the scale never saw the pour, or when the filter liquid was not weighed |
 
 Both edit the **stored measurement** and recompute the extraction, and neither touches
 the brew count or the ground-coffee odometer: those count what the scale actually
@@ -358,7 +362,13 @@ that was a stand-in, and now there is a measurement.
 
 These sensors **do not go `unavailable`** with the scale: the last shot stays readable after the scale drops its BLE link on the idle timer.
 
-How it works: the detector finds stretches of stable weight and splits them by mass — 12–25 g is a dose, 25–80 g is a pour. A dose must additionally be held for at least 10 seconds, otherwise a portafilter rested on the scale for a moment would be counted as weighing beans. A dose → pour pair is formed when the two are less than 30 minutes apart and the ratio falls between 1.2 and 6.0.
+How it works: the detector finds stretches of stable weight and splits them by mass — 12–25 g is an espresso dose, 25–80 g is a pour. A dose must additionally be held for at least 3 seconds, otherwise a portafilter rested on the scale for a moment would be counted as weighing beans. An espresso dose → pour pair is formed when the two are less than 30 minutes apart and the ratio falls between 1.2 and 6.0.
+
+Filter coffee (pour-over) is recognised separately: a 12–35 g dose, water in one or two bloom stages and several pours, with the scale's timer (60 s or more) as the primary signal. Without a timer a shape rule applies: a stable water step of at least 100 g lasting 60 s or more, water/dose ratio between 6 and 20, and a bloom smaller than half the water; the scale's `Pour Over` mode softly relaxes the timer/duration floor but does not make a brew filter on its own. A rinsing/prep weighing is not treated as filter, and espresso thresholds are unchanged.
+
+The filter yield is the liquid weighed after brewing (a separate weighing, possibly in stages; stages add up). If the liquid is not weighed, the yield is estimated as `water - k * dose`, where `k` is the average water retained per gram of coffee (starts at 2.0 g/g and is updated from brews with actually measured liquid). The source is recorded in `yield_source`: `measured`, `estimated` or `manual`; typing a value into `Measured Yield` replaces the estimate. Extraction is TDS × yield / dose.
+
+There is one control chart: it shows points of the same kind (`espresso`/`filter`) as the most recent measurement; legacy points without `kind` are classified by TDS (< 3 % is filter). The pour chart for filter brews builds its window from the pour/timer start rather than `rise_seconds`.
 
 A `difluid_microbalance_brew_detected` event fires on the bus for every completed pair — convenient for automations and visible in Developer Tools. A separate `difluid_microbalance_plateau_detected` event fires for every plateau found, including rejected ones.
 

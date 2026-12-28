@@ -36,6 +36,8 @@ from .brew_detect import (
     BrewPairer,
     BrewTotals,
     DetectorConfig,
+    FilterPairer,
+    FilterYieldStats,
     Plateau,
     Sample,
 )
@@ -59,6 +61,7 @@ _SAME_DOSE_SECONDS = 1.0
 
 MAX_MEASUREMENTS = 50
 
+
 @dataclass
 class BrewMeasurement:
     """One brew that was put under the refractometer.
@@ -80,6 +83,8 @@ class BrewMeasurement:
     ext: Optional[float]
     measured_at: float
     seconds: Optional[float] = None
+    kind: str = "espresso"
+    yield_source: Optional[str] = None
 
     @property
     def ratio(self) -> Optional[float]:
@@ -88,14 +93,18 @@ class BrewMeasurement:
         return self.yield_g / self.dose
 
     @staticmethod
-    def extraction(dose: float, yield_g: Optional[float], tds: float) -> Optional[float]:
+    def extraction(
+        dose: float, yield_g: Optional[float], tds: float
+    ) -> Optional[float]:
         """TDS × yield / dose, or None when there is no yield to divide by."""
         if not dose or yield_g is None:
             return None
         return round(tds * yield_g / dose, 2)
 
     @classmethod
-    def build(cls, brew: "BrewAnchor", tds: float, measured_at: float) -> "BrewMeasurement":
+    def build(
+        cls, brew: "BrewAnchor", tds: float, measured_at: float
+    ) -> "BrewMeasurement":
         return cls(
             at=brew.at,
             dose=brew.dose,
@@ -104,7 +113,10 @@ class BrewMeasurement:
             ext=cls.extraction(brew.dose, brew.yield_g, tds),
             measured_at=measured_at,
             seconds=brew.pour_seconds,
+            kind=brew.kind,
+            yield_source=brew.yield_source,
         )
+
 
 @dataclass(frozen=True)
 class BrewAnchor:
@@ -119,6 +131,9 @@ class BrewAnchor:
     dose: float
     yield_g: Optional[float]
     pour_seconds: Optional[float]
+    kind: str = "espresso"
+    yield_source: Optional[str] = None
+
 
 @dataclass
 class WeighEvent:
@@ -127,9 +142,22 @@ class WeighEvent:
     hold_seconds: float
     rise_seconds: Optional[float] = None
     steps: list = field(default_factory=list)
+    kind: str = "espresso"
+    timer_seconds: float = 0.0
+    water_g: Optional[float] = None
+    bloom_g: Optional[float] = None
+    started_at: Optional[float] = None
 
     @classmethod
-    def from_plateau(cls, plateau: Plateau) -> "WeighEvent":
+    def from_plateau(
+        cls,
+        plateau: Plateau,
+        kind: str = "espresso",
+        value: Optional[float] = None,
+        water_g: Optional[float] = None,
+        bloom_g: Optional[float] = None,
+        started_at: Optional[float] = None,
+    ) -> "WeighEvent":
         """Build the reportable form of one weighing.
 
         ``plateau`` must already be on the wall clock: _on_plateau converts it before
@@ -139,12 +167,18 @@ class WeighEvent:
         """
         rise = plateau.rise_seconds
         return cls(
-            value=round(plateau.value, 2),
+            value=round(plateau.value if value is None else value, 2),
             at=plateau.t_end,
             hold_seconds=round(plateau.duration, 1),
             rise_seconds=None if rise is None else round(rise, 1),
             steps=list(plateau.steps),
+            kind=kind,
+            timer_seconds=round(float(plateau.timer_seconds or 0.0), 1),
+            water_g=None if water_g is None else round(water_g, 2),
+            bloom_g=None if bloom_g is None else round(bloom_g, 2),
+            started_at=started_at,
         )
+
 
 class BrewSession:
     """Detects dose/pour plateaus on the weight stream and remembers the last pair."""
@@ -159,6 +193,8 @@ class BrewSession:
         self.cfg = config or DetectorConfig()
         self._detector = BrewDetector(self.cfg)
         self._pairer = BrewPairer(self.cfg)
+        self.filter_yield_stats = FilterYieldStats()
+        self._filter_pairer = FilterPairer(self.cfg, self.filter_yield_stats)
         self._store: Store = Store(hass, _STORE_VERSION, store_key)
         self._listeners: list = []
         self._recent: list[Sample] = []
@@ -182,6 +218,8 @@ class BrewSession:
         self.last_pair = self._restore(BrewPair, data, "last_pair")
         self.brew_count = self._restore_count(data)
         self.totals = self._restore_totals(data)
+        self.filter_yield_stats = self._restore_filter_yield(data)
+        self._filter_pairer.stats = self.filter_yield_stats
         self.measurements = self._restore_measurements(data)
         if not self.totals.period_started:
             self.totals.period_started = time.time()
@@ -203,13 +241,20 @@ class BrewSession:
             _LOGGER.warning(
                 "Dropping unreadable stored brew field %s (%s): %s — the other "
                 "stored fields were kept",
-                key, stored, err,
+                key,
+                stored,
+                err,
             )
             return None
 
     @staticmethod
     def _restore_measurements(data: dict[str, Any]) -> list["BrewMeasurement"]:
-        """Rebuild the measured brews, keeping every record that still reads."""
+        """Rebuild the measured brews, keeping every record that still reads.
+
+        Records written before brews carried a kind are classified by TDS: filter
+        coffee sits below 3 %, espresso above it.  That is the only signal an old
+        point has, and it is the same boundary the chart uses for its frame.
+        """
         stored = data.get("measurements")
         if not isinstance(stored, list):
             return []
@@ -217,7 +262,14 @@ class BrewSession:
         dropped = 0
         for record in stored:
             try:
-                kept.append(BrewMeasurement(**record))
+                payload = dict(record)
+                had_kind = "kind" in payload
+                point = BrewMeasurement(**payload)
+                if not had_kind or point.kind not in ("espresso", "filter"):
+                    point = replace(
+                        point, kind="filter" if point.tds < 3.0 else "espresso"
+                    )
+                kept.append(point)
             except (TypeError, ValueError):
                 dropped += 1
         if dropped:
@@ -238,7 +290,8 @@ class BrewSession:
                 "Stored brew_count %r is unreadable (%s); restarting the count at 0. "
                 "The brew counter is TOTAL_INCREASING, so long-term statistics will "
                 "record this as a counter reset",
-                stored, err,
+                stored,
+                err,
             )
             return 0
         if count < 0:
@@ -263,9 +316,22 @@ class BrewSession:
             _LOGGER.warning(
                 "Stored brew total %s is unreadable (%r); keeping its default of %r. "
                 "Cumulative figures will under-report from here",
-                name, value, getattr(totals, name),
+                name,
+                value,
+                getattr(totals, name),
             )
         return totals
+
+    @staticmethod
+    def _restore_filter_yield(data: dict[str, Any]) -> FilterYieldStats:
+        stats, problems = FilterYieldStats.from_stored(data.get("filter_yield"))
+        for name, value in problems:
+            _LOGGER.warning(
+                "Stored filter yield stat %s is unreadable (%r); keeping its default",
+                name,
+                value,
+            )
+        return stats
 
     def apply_config(self, config: DetectorConfig, record_dataset: bool) -> None:
         """Swap thresholds at runtime — the options flow calls this."""
@@ -273,6 +339,7 @@ class BrewSession:
         self.record_dataset = record_dataset
         self._detector = BrewDetector(config)
         self._pairer = BrewPairer(config)
+        self._filter_pairer = FilterPairer(config, self.filter_yield_stats)
 
     async def async_remove(self) -> None:
         """Forget everything, in memory and on disk.
@@ -292,6 +359,8 @@ class BrewSession:
         self.last_pair = None
         self.brew_count = 0
         self.totals = BrewTotals(period_started=time.time())
+        self.filter_yield_stats = FilterYieldStats()
+        self._filter_pairer = FilterPairer(self.cfg, self.filter_yield_stats)
         self.measurements = []
         await self._store.async_remove()
 
@@ -319,13 +388,21 @@ class BrewSession:
         pair = self.last_pair
         dose = self.last_dose
         if dose is not None and (pair is None or dose.at > pair.yield_at):
-            return BrewAnchor(at=dose.at, dose=dose.value, yield_g=None, pour_seconds=None)
+            return BrewAnchor(
+                at=dose.at,
+                dose=dose.value,
+                yield_g=None,
+                pour_seconds=None,
+                kind=dose.kind or "espresso",
+            )
         if pair is not None:
             return BrewAnchor(
                 at=pair.yield_at,
                 dose=pair.dose,
                 yield_g=pair.yield_g,
                 pour_seconds=pair.pour_seconds,
+                kind=pair.kind,
+                yield_source=pair.yield_source,
             )
         return None
 
@@ -366,7 +443,9 @@ class BrewSession:
             point.dose,
             "?" if point.yield_g is None else f"{point.yield_g:.1f}",
             point.tds,
-            "unknown — no pour was detected" if point.ext is None else f"{point.ext:.2f}%",
+            "unknown — no pour was detected"
+            if point.ext is None
+            else f"{point.ext:.2f}%",
             "re-measured" if replaced else "new",
         )
         self._save()
@@ -379,9 +458,24 @@ class BrewSession:
 
         The manual half of the pour going missing: the BLE link on this install drops
         for minutes at a time, and a shot pulled through one of those gaps has a dose
-        and a TDS but nothing that came out.
+        and a TDS but nothing that came out.  A filter brew whose liquid went unweighed
+        arrives here estimated; typing the weighed value replaces the estimate.
         """
-        return self._amend_measurement("Measured Yield", yield_g, yield_g=yield_g)
+        updated = self._amend_measurement(
+            "Measured Yield", yield_g, yield_g=yield_g, yield_source="manual"
+        )
+        if updated is not None and self.last_pair is not None:
+            pair = self.last_pair
+            if (
+                pair.kind == "filter"
+                and pair.yield_source == "estimated"
+                and abs(updated.at - pair.yield_at) < _SAME_DOSE_SECONDS
+            ):
+                self.last_pair = replace(pair, yield_g=yield_g, yield_source="manual")
+                self._save()
+                for callback in list(self._listeners):
+                    callback()
+        return updated
 
     def set_measured_dose(self, dose: float) -> Optional[BrewMeasurement]:
         """Fill in, or correct, the dose of the brew that was measured last.
@@ -500,7 +594,10 @@ class BrewSession:
         for a pour the scale had not seen, and the scale has now seen it.
         """
         for i, point in enumerate(self.measurements):
-            if abs(point.at - pair.dose_at) >= _SAME_DOSE_SECONDS:
+            if (
+                abs(point.at - pair.dose_at) >= _SAME_DOSE_SECONDS
+                and abs(point.at - pair.yield_at) >= _SAME_DOSE_SECONDS
+            ):
                 continue
             self.measurements[i] = replace(
                 point,
@@ -509,14 +606,19 @@ class BrewSession:
                 yield_g=pair.yield_g,
                 ext=BrewMeasurement.extraction(pair.dose, pair.yield_g, point.tds),
                 seconds=pair.pour_seconds,
+                kind=pair.kind,
+                yield_source=pair.yield_source,
             )
             _LOGGER.info(
-                "The pour for an already-measured brew arrived: %.1f g in, %.1f g out, "
-                "extraction %s",
+                "The %s brew for an already-measured cup was completed: %.1f g in, "
+                "%.1f g out, extraction %s (%s)",
+                pair.kind,
                 pair.dose,
                 pair.yield_g,
-                "unknown" if self.measurements[i].ext is None
+                "unknown"
+                if self.measurements[i].ext is None
                 else f"{self.measurements[i].ext:.2f}%",
+                pair.yield_source or "measured",
             )
             self.measurements.sort(key=lambda m: m.at)
             return
@@ -544,7 +646,8 @@ class BrewSession:
         self.totals.reset_period(time.time(), self.brew_count)
         _LOGGER.info(
             "Brew statistics period reset at %d brews / %.1f g total",
-            self.brew_count, self.totals.total_dose_g,
+            self.brew_count,
+            self.totals.total_dose_g,
         )
         self._save()
         for callback in list(self._listeners):
@@ -618,16 +721,35 @@ class BrewSession:
             plateau,
             t_start=self._to_wall_clock(plateau.t_start),
             t_end=self._to_wall_clock(plateau.t_end),
+            timer_started_at=(
+                None
+                if plateau.timer_started_at is None
+                else self._to_wall_clock(plateau.timer_started_at)
+            ),
         )
 
-    def feed(self, weight: float, flow: float) -> None:
+    def feed(
+        self,
+        weight: float,
+        flow: float,
+        timer: float = 0.0,
+        auto_detect: bool = False,
+        auto_stop: bool = False,
+    ) -> None:
         """Called from the BLE notification handler, ~5 times per second.
 
         Must stay cheap and must never raise: an exception here would break sensor
         updates for the whole device.
         """
         try:
-            sample = Sample(t=self._sync_clock(), weight=weight, flow=flow)
+            sample = Sample(
+                t=self._sync_clock(),
+                weight=weight,
+                flow=flow,
+                timer=timer,
+                auto_detect=auto_detect,
+                auto_stop=auto_stop,
+            )
             if self.record_dataset:
                 self._remember(sample)
             plateau = self._detector.feed(sample)
@@ -644,16 +766,144 @@ class BrewSession:
         if len(self._recent) > _DATASET_MAX_SAMPLES:
             del self._recent[: len(self._recent) - _DATASET_MAX_SAMPLES]
 
-    def _on_plateau(self, plateau: Plateau) -> None:
-        kind, pair = self._pairer.offer(plateau)
-        reported = self._plateau_to_wall_clock(plateau)
-        if pair is not None:
-            pair = replace(
-                pair,
-                dose_at=self._to_wall_clock(pair.dose_at),
-                yield_at=self._to_wall_clock(pair.yield_at),
+    def _pair_to_wall_clock(self, pair: BrewPair) -> BrewPair:
+        return replace(
+            pair,
+            dose_at=self._to_wall_clock(pair.dose_at),
+            yield_at=self._to_wall_clock(pair.yield_at),
+            pour_start=(
+                None
+                if pair.pour_start is None
+                else self._to_wall_clock(pair.pour_start)
+            ),
+            pour_end=(
+                None if pair.pour_end is None else self._to_wall_clock(pair.pour_end)
+            ),
+        )
+
+    def _fire_brew_detected(self, pair: BrewPair) -> None:
+        payload = {
+            "dose": round(pair.dose, 2),
+            "yield": round(pair.yield_g, 2),
+            "ratio": round(pair.ratio, 3),
+            "count": self.brew_count,
+            "dose_at": pair.dose_at,
+            "yield_at": pair.yield_at,
+            "kind": pair.kind,
+        }
+        if pair.kind == "filter":
+            payload.update(
+                {
+                    "water": (None if pair.water_g is None else round(pair.water_g, 2)),
+                    "bloom": (None if pair.bloom_g is None else round(pair.bloom_g, 2)),
+                    "timer": pair.timer_seconds,
+                    "yield_source": pair.yield_source,
+                }
             )
-        event = WeighEvent.from_plateau(reported)
+        self.hass.bus.async_fire(EVENT_BREW_DETECTED, payload)
+
+    def _record_dataset(self, kind: str, reported: Plateau, plateau: Plateau) -> None:
+        if not self.record_dataset:
+            return
+        window = [
+            [round(self._to_wall_clock(s.t), 3), s.weight, s.flow, s.timer]
+            for s in self._recent
+            if plateau.t_start - 60.0 <= s.t <= plateau.t_end + 10.0
+        ]
+        self.hass.async_create_task(
+            self.hass.async_add_executor_job(
+                self._append_dataset, kind, reported, window
+            ),
+            f"{DOMAIN}_append_brew_dataset",
+        )
+
+    def _notify(self) -> None:
+        self._save()
+        for callback in list(self._listeners):
+            callback()
+
+    def _on_plateau(self, plateau: Plateau) -> None:
+        fupdate = self._filter_pairer.offer(plateau)
+        filter_role = fupdate.role if fupdate is not None else None
+        reported = self._plateau_to_wall_clock(plateau)
+
+        if (
+            filter_role == "water"
+            and fupdate is not None
+            and fupdate.pair is not None
+            and fupdate.dose is not None
+        ):
+            pair = self._pair_to_wall_clock(fupdate.pair)
+            dose_event = WeighEvent.from_plateau(
+                self._plateau_to_wall_clock(fupdate.dose), kind="filter"
+            )
+            started_at = (
+                None
+                if fupdate.pair.pour_start is None
+                else self._to_wall_clock(fupdate.pair.pour_start)
+            )
+            water_event = WeighEvent.from_plateau(
+                reported,
+                kind="filter",
+                value=pair.water_g,
+                water_g=pair.water_g,
+                bloom_g=pair.bloom_g,
+                started_at=started_at,
+            )
+            self.last_dose = dose_event
+            self.last_yield = water_event
+            self.last_pair = pair
+            self._pairer.discard_pending_dose()
+            self._complete_measurement(pair)
+            self.brew_count += 1
+            self.totals.add(pair.dose)
+            _LOGGER.info(
+                "Filter brew paired: dose %.1f g, water %.1f g, bloom %s g, "
+                "timer %.0f s, yield %.1f g (estimated)",
+                pair.dose,
+                pair.water_g or 0.0,
+                "?" if pair.bloom_g is None else f"{pair.bloom_g:.1f}",
+                pair.timer_seconds or 0.0,
+                pair.yield_g,
+            )
+            self.hass.bus.async_fire(
+                EVENT_PLATEAU_DETECTED,
+                {"kind": "yield", "brew_kind": "filter", **asdict(water_event)},
+            )
+            self._fire_brew_detected(pair)
+            self._record_dataset("filter", reported, plateau)
+            self._notify()
+            return
+
+        if filter_role == "liquid" and fupdate is not None and fupdate.pair is not None:
+            pair = self._pair_to_wall_clock(fupdate.pair)
+            self.last_pair = pair
+            self._complete_measurement(pair)
+            _LOGGER.info(
+                "Filter brew measured: dose %.1f g, water %.1f g, yield %.1f g "
+                "(ratio 1:%.2f)",
+                pair.dose,
+                pair.water_g or 0.0,
+                pair.yield_g,
+                pair.ratio,
+            )
+            self.hass.bus.async_fire(
+                EVENT_PLATEAU_DETECTED,
+                {
+                    "kind": "other",
+                    "brew_kind": "filter",
+                    **asdict(WeighEvent.from_plateau(reported, kind="filter")),
+                },
+            )
+            self._record_dataset("filter", reported, plateau)
+            self._notify()
+            return
+
+        kind, pair = self._pairer.offer(plateau)
+        if pair is not None:
+            self._filter_pairer.discard_pending_dose()
+            pair = self._pair_to_wall_clock(pair)
+        event = WeighEvent.from_plateau(reported, kind="espresso")
 
         if kind == "dose":
             self.last_dose = event
@@ -664,7 +914,11 @@ class BrewSession:
         rise_text = "unknown" if rise is None else f"{rise:.1f} s"
         _LOGGER.info(
             "Weighing: %s %.1f g (steps %s, on the scale %.1f s, rise %s)",
-            kind, plateau.value, plateau.steps, plateau.duration, rise_text,
+            kind,
+            plateau.value,
+            plateau.steps,
+            plateau.duration,
+            rise_text,
         )
         self.hass.bus.async_fire(
             EVENT_PLATEAU_DETECTED, {"kind": kind, **asdict(event)}
@@ -677,36 +931,14 @@ class BrewSession:
             self.totals.add(pair.dose)
             _LOGGER.info(
                 "Brew pair: dose %.1f g -> yield %.1f g (1:%.2f)",
-                pair.dose, pair.yield_g, pair.ratio,
+                pair.dose,
+                pair.yield_g,
+                pair.ratio,
             )
-            self.hass.bus.async_fire(
-                EVENT_BREW_DETECTED,
-                {
-                    "dose": round(pair.dose, 2),
-                    "yield": round(pair.yield_g, 2),
-                    "ratio": round(pair.ratio, 3),
-                    "count": self.brew_count,
-                    "dose_at": pair.dose_at,
-                    "yield_at": pair.yield_at,
-                },
-            )
+            self._fire_brew_detected(pair)
 
-        if self.record_dataset:
-            window = [
-                [round(self._to_wall_clock(s.t), 3), s.weight, s.flow]
-                for s in self._recent
-                if plateau.t_start - 60.0 <= s.t <= plateau.t_end + 10.0
-            ]
-            self.hass.async_create_task(
-                self.hass.async_add_executor_job(
-                    self._append_dataset, kind, reported, window
-                ),
-                f"{DOMAIN}_append_brew_dataset",
-            )
-
-        self._save()
-        for callback in list(self._listeners):
-            callback()
+        self._record_dataset(kind, reported, plateau)
+        self._notify()
 
     def _save(self) -> None:
         self._store.async_delay_save(self._snapshot, _SAVE_DELAY)
@@ -736,6 +968,7 @@ class BrewSession:
             "last_pair": asdict(self.last_pair) if self.last_pair else None,
             "brew_count": self.brew_count,
             "totals": asdict(self.totals),
+            "filter_yield": asdict(self.filter_yield_stats),
             "measurements": [asdict(m) for m in self.measurements],
         }
 
@@ -772,6 +1005,7 @@ class BrewSession:
                 fh.write(json.dumps(record) + "\n")
         except Exception as err:  # noqa: BLE001 - dataset capture is best-effort
             _LOGGER.warning("Could not append brew dataset to %s: %s", path, err)
+
 
 #: Whether this Home Assistant wants `via_device_id` rather than `via_device`.
 #:
@@ -852,6 +1086,7 @@ def detector_device_info(hass: HomeAssistant, entry) -> "DeviceInfo":
 
     info["via_device_id"] = scale.id
     return info
+
 
 async def async_create_session(
     hass: HomeAssistant, config: DetectorConfig, record_dataset: bool, store_key: str
