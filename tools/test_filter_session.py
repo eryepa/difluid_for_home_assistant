@@ -114,7 +114,7 @@ def test_filter_fixture_flow_and_measurement() -> None:
     assert "timer" in dose_attrs and "water" in dose_attrs and "bloom" in dose_attrs
 
     assert session.filter_yield_stats.samples == 1
-    assert abs(session.filter_yield_stats.retention - (254.1 - 215.0) / 15.0) < 0.001
+    assert session.filter_yield_stats.retention == 2.0
 
 
 def test_skipped_liquid_is_estimated_and_manual_yield_replaces_it() -> None:
@@ -141,6 +141,28 @@ def test_skipped_liquid_is_estimated_and_manual_yield_replaces_it() -> None:
     assert session.last_pair is not None
     assert session.last_pair.yield_g == 215.0
     assert session.last_pair.yield_source == "manual"
+
+
+def test_measured_liquid_does_not_change_the_k2_estimate() -> None:
+    session = _session()
+    _filter_stream(session)  # includes a 215 g liquid weighing
+    session._on_plateau(_plateau(15.0, 600.0, 12.0, (15.0,)))
+    session._on_plateau(
+        _plateau(
+            92.1,
+            660.0,
+            220.0,
+            (46.1, 105.8, 170.3, 226.1, 92.1),
+            timer=120.0,
+        )
+    )
+    pair = session.last_pair
+    assert pair is not None and pair.kind == "filter"
+    assert pair.water_g == 226.1
+    assert pair.bloom_g == 46.1
+    assert pair.yield_source == "estimated"
+    assert pair.yield_g == 196.1
+    assert session.filter_yield_stats.retention == 2.0
 
 
 def test_liquid_arriving_after_a_measurement_updates_that_point() -> None:

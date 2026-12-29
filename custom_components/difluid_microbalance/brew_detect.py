@@ -306,12 +306,13 @@ class BrewTotals:
 
 @dataclass
 class FilterYieldStats:
-    """Water retained per gram of coffee, learned from measured filter brews.
+    """Measured filter-brew history, kept for the Store snapshot.
 
-    The filter yield is the liquid weighed after brewing.  When that weighing is
-    skipped it is estimated as ``water - retention * dose``.  The starting retention
-    is DEFAULT_FILTER_RETENTION; every pair whose liquid was actually weighed replaces
-    the prior with the running average of (water - yield) / dose.
+    The estimated filter yield always uses a fixed retention of
+    DEFAULT_FILTER_RETENTION (2.0 g of water per gram of coffee).  The one weighed
+    liquid that might have calibrated it (weighing #17, 207.15 g) was the wrong cup,
+    so measured liquid must not teach the coefficient.  The counters stay so stored
+    snapshots still load, but they do not affect the estimate.
     """
 
     total_dose_g: float = 0.0
@@ -321,9 +322,7 @@ class FilterYieldStats:
 
     @property
     def retention(self) -> float:
-        if self.samples <= 0 or self.total_dose_g <= 0:
-            return DEFAULT_FILTER_RETENTION
-        return (self.total_water_g - self.total_yield_g) / self.total_dose_g
+        return DEFAULT_FILTER_RETENTION
 
     def estimate(self, water_g: float, dose_g: float) -> float:
         return round(max(0.0, float(water_g) - self.retention * float(dose_g)), 2)
@@ -950,22 +949,31 @@ class BrewPairer:
         self._pending_dose = None
 
 
-def _water_and_bloom(plateau: Plateau) -> tuple[float, Optional[float]]:
+BLOOM_MAX_DOSE_FACTOR = 4.0
+
+
+def _water_and_bloom(
+    plateau: Plateau, dose_g: float = 0.0
+) -> tuple[float, Optional[float]]:
+    """Total water and the bloom: the initial stages before the main pour.
+
+    The bloom is every initial stage whose weight stays within a sane multiple of the
+    dose; the first stage past that is the main pour.  Taking the stage before the
+    largest jump instead broke on pours split into comparable steps: in the
+    2026-12-29 brew (46.1, 105.8, 170.3, 226.1 g, 15 g dose) 105.8 -> 170.3 was the
+    largest jump, so the 105.8 g main pour stage was reported as the bloom.
+    """
     steps = [float(s) for s in plateau.steps] or [float(plateau.value)]
     water = max(max(steps), float(plateau.value))
-    if len(steps) < 2:
+    if len(steps) < 2 or dose_g <= 0:
         return round(water, 2), None
-    best_delta = 0.0
-    best_idx = -1
-    for i in range(1, len(steps)):
-        delta = steps[i] - steps[i - 1]
-        if delta > best_delta:
-            best_delta = delta
-            best_idx = i
-    if best_idx <= 0:
-        return round(water, 2), None
-    before = steps[:best_idx]
-    bloom = max(before) if before else None
+    cap = BLOOM_MAX_DOSE_FACTOR * float(dose_g)
+    bloom: Optional[float] = None
+    for value in steps:
+        if value > cap:
+            break
+        if bloom is None or value > bloom:
+            bloom = value
     if bloom is not None and bloom >= water:
         bloom = None
     return round(water, 2), None if bloom is None else round(bloom, 2)
@@ -1020,7 +1028,7 @@ class FilterPairer:
 
     def _qualifies_as_water(self, plateau: Plateau, dose: Plateau) -> Optional[float]:
         cfg = self.cfg
-        water_g, bloom_g = _water_and_bloom(plateau)
+        water_g, bloom_g = _water_and_bloom(plateau, dose.value)
         if water_g < cfg.filter_water_min or dose.value <= 0:
             return None
         ratio = water_g / dose.value
@@ -1107,7 +1115,7 @@ class FilterPairer:
             return None
 
         self._pending_dose = None
-        _, bloom_g = _water_and_bloom(plateau)
+        _, bloom_g = _water_and_bloom(plateau, dose.value)
         timer = round(float(plateau.timer_seconds or 0.0), 1)
         if timer > 0:
             pour_seconds = timer

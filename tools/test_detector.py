@@ -798,9 +798,9 @@ def check_filter() -> bool:
         str([(round(p.value, 1), p.timer_seconds) for p in plateaus]),
     )
     ok &= check(
-        "the measured pair teaches the retention coefficient",
-        abs(fp.stats.retention - (254.1 - 215.0) / 15.0) < 0.001
-        and fp.stats.samples == 1,
+        "measured liquid leaves retention at the fixed k=2.0",
+        abs(fp.stats.retention - 2.0) < 0.001
+        and abs(fp.stats.retention - (254.1 - 215.0) / 15.0) > 0.01,
         f"k={fp.stats.retention:.3f} samples={fp.stats.samples}",
     )
 
@@ -818,6 +818,12 @@ def check_filter() -> bool:
         ("30 g dose, one-stage bloom", (60.0, 450.0), 30.0, 60.0),
         ("two-stage bloom", (20.0, 45.0, 250.0), 15.0, 45.0),
         ("multiple water pours", (45.0, 150.0, 250.0), 15.0, 45.0),
+        (
+            "today's four comparable stages",
+            (46.1, 105.8, 170.3, 226.1),
+            15.0,
+            46.1,
+        ),
     ):
         updates, _ = filter_cycle(dose=dose, water_steps=steps, timer=90.0)
         water_update = next((u for u in updates if u.role == "water"), None)
@@ -848,9 +854,28 @@ def check_filter() -> bool:
         str([(u.pair.yield_g, u.pair.yield_source) for u in liquid_updates]),
     )
     ok &= check(
-        "two-stage liquid updates the coefficient without double counting",
-        pairer.stats.samples == 1 and abs(pairer.stats.total_yield_g - 215.0) < 0.01,
-        f"samples {pairer.stats.samples} yield {pairer.stats.total_yield_g}",
+        "two-stage liquid is counted once and leaves k=2.0",
+        pairer.stats.samples == 1
+        and abs(pairer.stats.total_yield_g - 215.0) < 0.01
+        and abs(pairer.stats.retention - 2.0) < 0.001,
+        f"samples {pairer.stats.samples} yield {pairer.stats.total_yield_g} "
+        f"k {pairer.stats.retention:.3f}",
+    )
+
+    updates, _ = filter_cycle(
+        dose=15.0, water_steps=(46.1, 105.8, 170.3, 226.1), timer=120.0
+    )
+    pair = next((u.pair for u in updates if u.role == "water"), None)
+    ok &= check(
+        "today's 226.1 g pour estimates 226.1 - 2*15 = 196.1 g",
+        pair is not None
+        and abs((pair.water_g or 0.0) - 226.1) < 0.01
+        and pair.bloom_g is not None
+        and abs(pair.bloom_g - 46.1) < 0.01
+        and abs(pair.yield_g - 196.1) < 0.01
+        and pair.yield_source == "estimated",
+        f"water {getattr(pair, 'water_g', None)} bloom {getattr(pair, 'bloom_g', None)} "
+        f"yield {getattr(pair, 'yield_g', None)}",
     )
 
     updates, pairer = filter_cycle(dose=15.0, water_steps=(45.0, 250.0), timer=90.0)
@@ -871,10 +896,11 @@ def check_filter() -> bool:
     )
     pair = next((u.pair for u in updates if u.role == "water"), None)
     ok &= check(
-        "a skipped liquid weighing uses the learned coefficient",
+        "a measured pair does not teach k: skipped liquid still uses k=2.0",
         pair is not None
-        and abs(pair.yield_g - (254.1 - stats.retention * 15.0)) < 0.01
-        and abs(pair.yield_g - 215.0) < 0.05,
+        and abs(pair.yield_g - (254.1 - 2.0 * 15.0)) < 0.01
+        and abs(pair.yield_g - 224.1) < 0.01
+        and abs(stats.retention - 2.0) < 0.001,
         f"yield {getattr(pair, 'yield_g', None)} k={stats.retention:.3f}",
     )
 
@@ -947,9 +973,24 @@ def check_filter() -> bool:
         dataclasses.asdict(stats)
     )
     ok &= check(
-        "the filter yield coefficient survives a Store round-trip",
+        "the filter yield stats survive a Store round-trip",
         (stored, problems) == (stats, []),
         f"{stored} / {problems}",
+    )
+    legacy, legacy_problems = brew_detect.FilterYieldStats.from_stored(
+        {
+            "total_dose_g": 15.0,
+            "total_water_g": 254.1,
+            "total_yield_g": 215.0,
+            "samples": 1,
+        }
+    )
+    ok &= check(
+        "old stored filter_yield history cannot change the k=2.0 estimate",
+        not legacy_problems
+        and abs(legacy.retention - 2.0) < 0.001
+        and abs(legacy.estimate(226.1, 15.0) - 196.1) < 0.01,
+        f"k={legacy.retention:.3f} estimate={legacy.estimate(226.1, 15.0)}",
     )
     return ok
 

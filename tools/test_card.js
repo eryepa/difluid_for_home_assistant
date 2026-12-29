@@ -44,7 +44,10 @@ function loadCardHelpers() {
       " pourWindow, cleanSamples, linePath, controlFrame, ratioSegment," +
       " CONTROL_FRAMES, ESPRESSO_TDS, brewLabel, legendRow, whenLabel, cardTitle," +
       " isCurrent, staleNote, pourBrew, timeFormat, axisTo, timeStep, AXIS_STEPS," +
-      " pointKind, kindPoints };",
+      " pointKind, kindPoints, FILTER_STANDARDS, DEFAULT_FILTER_STANDARD," +
+      " ESPRESSO_PROFILES, filterProfile, selectProfile, pointRatio," +
+      " filterStandardOptions, EDITOR_LABELS, CONTROL_LAYOUT, CONTROL_PLOT_W," +
+      " CONTROL_PLOT_H };",
     sandbox,
     { filename: CARD }
   );
@@ -80,9 +83,14 @@ function loadPointsFn() {
 // hand it the module-level constants it closes over.  Only for methods that touch no
 // DOM — everything below is config and naming, which is exactly the part a browser is
 // not needed to check and a reimplementation here would freeze in place.
-function loadMethod(signature, consts = {}) {
+function loadMethod(signature, consts = {}, after = null) {
   const src = fs.readFileSync(CARD, "utf8");
-  const start = src.indexOf(`  ${signature} {`);
+  let from = 0;
+  if (after) {
+    from = src.indexOf(after);
+    if (from < 0) throw new Error(`no '${after}' in the card — did it get renamed?`);
+  }
+  const start = src.indexOf(`  ${signature} {`, from);
   if (start < 0) throw new Error(`no ${signature} in the card — did it get renamed?`);
   const end = src.indexOf("\n  }", start);
   const body = src.slice(src.indexOf("{", start) + 1, end);
@@ -714,6 +722,46 @@ check(
   true
 );
 
+// ── drink profiles ──────────────────────────────────────────────────────────
+// The DiFluid app draws one profile at a time: the three espresso styles
+// (Ristretto / Espresso / Lungo) and filter coffee against one of five standards.
+// Every profile has EXT 18-22 and its own TDS range; that rectangle is the
+// sweetspot, and the profile's diagonal joins its centre to the frame corners.
+const near6 = (a, b) => Math.abs(a - b) < 1e-6;
+
+const ristrettoProfile = h.ESPRESSO_PROFILES.find((p) => p.name === "ristretto");
+const espressoProfile = h.ESPRESSO_PROFILES.find((p) => p.name === "espresso");
+const lungoProfile = h.ESPRESSO_PROFILES.find((p) => p.name === "lungo");
+
+check(
+  "the espresso profiles carry the app's sweetspots and diagonals",
+  [
+    [ristrettoProfile.box, +ristrettoProfile.ratio.toFixed(4)],
+    [espressoProfile.box, espressoProfile.ratio],
+    [lungoProfile.box, +lungoProfile.ratio.toFixed(4)],
+  ],
+  [
+    [[18, 22, 12, 18], 1.3333],
+    [[18, 22, 8, 12], 2],
+    [[18, 22, 5, 8], 3.0769],
+  ]
+);
+
+// The style follows the newest valid point's ratio.  Wait — a point without a stored
+// ratio still has EXT/TDS, which is the same quantity, so it is used instead of
+// falling back; only a series with no valid point at all falls back to Espresso.
+check(
+  "espresso profiles are chosen by the nearest ratio of the newest valid point",
+  [
+    h.selectProfile([{ kind: "espresso", ext: 20, tds: 15, ratio: 1.33 }]).name,
+    h.selectProfile([ESPRESSO_POINT]).name,
+    h.selectProfile([{ kind: "espresso", ext: 20, tds: 6.5, ratio: 3.08 }]).name,
+    h.selectProfile([{ kind: "espresso", ext: 24, tds: 12, ratio: null }]).name,
+    h.selectProfile([{ kind: "espresso", ext: null, tds: null, ratio: null }]).name,
+  ],
+  ["ristretto", "espresso", "lungo", "espresso", "espresso"]
+);
+
 // Filter coffee is 1.2-1.5% TDS. On an espresso frame it would sit in the bottom pixel
 // row, so the frame is chosen by the coffee rather than configured.
 check(
@@ -721,18 +769,52 @@ check(
   (() => {
     const filterFrame = h.controlFrame([{ ext: 20, tds: 1.35, ratio: 15 }]);
     const espressoFrame = h.controlFrame([ESPRESSO_POINT]);
-    const near = (a, b) => Math.abs(a - b) < 1e-6;
-    const b = filterFrame.box;
     return [
-      near((b[0] + b[1]) / 2, (filterFrame.x0 + filterFrame.x1) / 2) &&
-        near((b[2] + b[3]) / 2, (filterFrame.y0 + filterFrame.y1) / 2),
-      near(b[1] - b[0], (filterFrame.x1 - filterFrame.x0) / 3),
-      near(b[3] - b[2], (filterFrame.y1 - filterFrame.y0) / 3),
+      filterFrame.box.join(",") === "18,22,1.15,1.45",
       filterFrame.y1 < 2,
       espressoFrame.y1 > 10,
+      espressoFrame.box.join(",") === "18,22,8,12",
     ];
   })(),
-  [true, true, true, true, true]
+  [true, true, true, true]
+);
+
+// The five filter standards from the app: each one has its own TDS range, so its
+// sweetspot and the diagonal through its centre differ.
+const FILTER_STANDARD_CASES = [
+  ["sca_new", [18, 22, 1.15, 1.45]],
+  ["scaa", [18, 22, 1.15, 1.35]],
+  ["sca", [18, 22, 1.15, 1.55]],
+  ["scae", [18, 22, 1.2, 1.45]],
+  ["nca", [18, 22, 1.3, 1.55]],
+];
+
+check(
+  "every filter standard has its own sweetspot and centre diagonal",
+  FILTER_STANDARD_CASES.map(([key, box]) => {
+    const profile = h.selectProfile([{ kind: "filter", ext: 9.46, tds: 0.66 }], key);
+    const f = h.controlFrame(
+      [{ ext: 9.46, tds: 0.66, ratio: 14.33, kind: "filter" }], null, profile
+    );
+    const expectedRatio = 20 / ((box[2] + box[3]) / 2);
+    return [
+      profile.standard,
+      profile.box,
+      f.box,
+      near6(f.ratios[2], expectedRatio) && near6(profile.ratio, expectedRatio),
+      near6((f.box[2] + f.box[3]) / 2, (f.y0 + f.y1) / 2),
+    ];
+  }),
+  FILTER_STANDARD_CASES.map(([key, box]) => [key, box, box, true, true])
+);
+
+check(
+  "filter defaults to SCA (NEW)",
+  (() => {
+    const profile = h.selectProfile([{ kind: "filter", ext: 9.46, tds: 0.66 }]);
+    return [profile.standard, profile.box, h.filterProfile().standard];
+  })(),
+  ["sca_new", [18, 22, 1.15, 1.45], "sca_new"]
 );
 
 check(
@@ -745,15 +827,13 @@ check(
     ];
     const shown = h.kindPoints(mixed);
     const frame = h.controlFrame(shown);
-    const near = (a, b) => Math.abs(a - b) < 1e-6;
     const b = frame.box;
     return [
       shown.length,
       shown.every((p) => p.kind === "filter"),
-      near((b[0] + b[1]) / 2, (frame.x0 + frame.x1) / 2) &&
-        near((b[2] + b[3]) / 2, (frame.y0 + frame.y1) / 2),
-      near(b[1] - b[0], (frame.x1 - frame.x0) / 3) &&
-        near(b[3] - b[2], (frame.y1 - frame.y0) / 3),
+      near6((b[0] + b[1]) / 2, (frame.x0 + frame.x1) / 2) &&
+        near6((b[2] + b[3]) / 2, (frame.y0 + frame.y1) / 2),
+      b.join(",") === "18,22,1.15,1.45",
       frame.y1 < h.CONTROL_FRAMES.espresso.box[2],
       frame.x1 >= Math.max(...shown.map((p) => p.ext)),
       h.kindPoints(mixed.slice(0, 2)).length,
@@ -790,54 +870,53 @@ check(
   [[19, 21, 9, 11], 14, 26]
 );
 
-// The chart is rebuilt around the current brew's ratio: the sweetspot stays at the
-// centre, the frame is symmetric about it and that ratio's diagonal runs from the
-// bottom-left corner to the top-right, wherever the brew happened to land.
-for (const [label, point, r] of [
-  ["a short filter brew", { ext: 2.2, tds: 0.66, ratio: 50 / 15, kind: "filter" }, 50 / 15],
-  ["the real long filter brew", { ext: 9.46, tds: 0.66, ratio: 215 / 15, kind: "filter" }, 215 / 15],
+// Each profile's sweetspot is its own absolute rectangle (not a share of the frame),
+// the frame is symmetric about that centre, and the profile's diagonal runs from the
+// bottom-left corner to the top-right through the sweetspot centre.
+for (const [label, prof, point] of [
+  ["ristretto", ristrettoProfile, { kind: "espresso", ext: 20, tds: 15, ratio: 1.33 }],
+  ["espresso", espressoProfile, ESPRESSO_POINT],
+  ["lungo", lungoProfile, { kind: "espresso", ext: 20, tds: 6.5, ratio: 3.08 }],
 ]) {
   check(
     `${label} is centred on its own ratio diagonal`,
     (() => {
       const f = h.controlFrame([point]);
-      const near = (a, b) => Math.abs(a - b) < 1e-6;
-      const bx = (f.box[0] + f.box[1]) / 2;
-      const by = (f.box[2] + f.box[3]) / 2;
+      const cx = (f.box[0] + f.box[1]) / 2;
+      const cy = (f.box[2] + f.box[3]) / 2;
       const fx = (f.x0 + f.x1) / 2;
       const fy = (f.y0 + f.y1) / 2;
       const seg = h.ratioSegment(f.ratios[2], f);
       return [
-        near(f.x0 / f.y0, r),
-        near(f.x1 / f.y1, r),
-        near(fx / fy, r),
-        near(bx, fx) && near(by, fy),
-        near(bx / by, r),
-        near(f.box[1] - f.box[0], (f.x1 - f.x0) / 3),
-        near(f.box[3] - f.box[2], (f.y1 - f.y0) / 3),
-        f.ratios[2] === r,
+        f.profile.name === label,
+        f.box.join(",") === prof.box.join(","),
+        near6(fx, cx) && near6(fy, cy),
+        near6(cx / cy, prof.ratio),
+        near6(f.x0 / f.y0, prof.ratio),
+        near6(f.x1 / f.y1, prof.ratio),
+        near6(f.ratios[2], prof.ratio),
+        near6(f.ratios[0], prof.ratio * 0.75) &&
+          near6(f.ratios[4], prof.ratio * 1.25),
         point.ext >= f.x0 && point.ext <= f.x1 &&
           point.tds >= f.y0 && point.tds <= f.y1,
-        near(point.ext / point.tds, r),
-        seg !== null && near(seg.from.ext, f.x0) && near(seg.from.tds, f.y0) &&
-          near(seg.to.ext, f.x1) && near(seg.to.tds, f.y1),
+        seg !== null && near6(seg.from.ext, f.x0) && near6(seg.from.tds, f.y0) &&
+          near6(seg.to.ext, f.x1) && near6(seg.to.tds, f.y1),
       ];
     })(),
-    [true, true, true, true, true, true, true, true, true, true, true]
+    [true, true, true, true, true, true, true, true, true, true]
   );
 }
 
 // Every point has to fit both ways: its extraction inside x0..x1, and its TDS inside
 // y0..y1, which means the frame must account for the x = tds * r it occupies at its
-// own height.  The diagonal and the sweetspot stay those of the newest point.
+// own height.  The diagonal and the sweetspot stay the profile's.
 check(
-  "a second brew off the diagonal is still inside a frame centred on the newest ratio",
+  "a second brew off the diagonal is still inside the profile's frame",
   (() => {
     const current = { ext: 2.2, tds: 0.66, ratio: 50 / 15, kind: "filter" };
     const other = { ext: 20, tds: 1.4, ratio: 14.29, kind: "filter" };
     const f = h.controlFrame([other, current]);
-    const r = current.ratio;
-    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const profile = h.filterProfile();
     const inside = (p) =>
       p.ext >= f.x0 && p.ext <= f.x1 && p.tds >= f.y0 && p.tds <= f.y1;
     const fx = (f.x0 + f.x1) / 2;
@@ -847,9 +926,9 @@ check(
     return [
       inside(current),
       inside(other),
-      near(fx / fy, r),
-      near(bx, fx) && near(by, fy) && near(bx / by, r),
-      f.ratios[2] === r,
+      near6(fx / fy, profile.ratio),
+      near6(bx, fx) && near6(by, fy) && near6(bx / by, profile.ratio),
+      near6(f.ratios[2], profile.ratio),
     ];
   })(),
   [true, true, true, true, true]
@@ -868,6 +947,172 @@ check(
     ];
   })(),
   [true, true]
+);
+
+// The sweetspot fills a third of the plot's diagonal, measured in the pixels the
+// card actually draws (442 x 334 inside the 520 x 380 viewBox).  For a point inside
+// the base frame nothing widens it, so the fraction is exactly 1/3.
+const PLOT_DIAG = Math.hypot(h.CONTROL_PLOT_W, h.CONTROL_PLOT_H);
+const sweetspotDiagonalFraction = (f) => {
+  const boxW = f.box[1] - f.box[0];
+  const boxH = f.box[3] - f.box[2];
+  const dx = (boxW / (f.x1 - f.x0)) * h.CONTROL_PLOT_W;
+  const dy = (boxH / (f.y1 - f.y0)) * h.CONTROL_PLOT_H;
+  return Math.hypot(dx, dy) / PLOT_DIAG;
+};
+
+const DIAGONAL_CASES = [
+  ...FILTER_STANDARD_CASES.map(([key, box]) => [
+    `filter ${key}`,
+    h.filterProfile(key),
+    { kind: "filter", ext: 20, tds: (box[2] + box[3]) / 2 },
+  ]),
+  ["ristretto", ristrettoProfile, { kind: "espresso", ext: 20, tds: 15, ratio: 1.33 }],
+  ["espresso", espressoProfile, { kind: "espresso", ext: 20, tds: 10, ratio: 2 }],
+  ["lungo", lungoProfile, { kind: "espresso", ext: 20, tds: 6.5, ratio: 3.08 }],
+];
+
+check(
+  "the sweetspot spans exactly a third of the plot's diagonal",
+  DIAGONAL_CASES.map(([label, prof, point]) => {
+    const f = h.controlFrame([point], null, prof);
+    return [label, near6(sweetspotDiagonalFraction(f), 1 / 3)];
+  }),
+  DIAGONAL_CASES.map(([label]) => [label, true])
+);
+
+// A point far outside the sweetspot still cannot leave the chart: the frame gives way
+// symmetrically, so the sweetspot then takes less than a third of the diagonal.
+check(
+  "points far outside the sweetspot widen the frame and still stay inside it",
+  (() => {
+    const outliers = [
+      { ext: 31, tds: 14, ratio: 2.2, kind: "espresso" },
+      { ext: 2.2, tds: 0.66, ratio: 3.33, kind: "espresso" },
+    ];
+    return [
+      ...h.ESPRESSO_PROFILES,
+      h.filterProfile("sca_new"),
+    ].map((prof) => {
+      const kind = prof.name === "filter" ? "filter" : "espresso";
+      const mid = { kind, ext: 20, tds: (prof.box[2] + prof.box[3]) / 2 };
+      const inside = h.controlFrame([mid], null, prof);
+      const f = h.controlFrame(outliers, null, prof);
+      return [
+        f.x0 < inside.x0 && f.x1 > inside.x1 &&
+          f.y0 < inside.y0 && f.y1 > inside.y1,
+        outliers.every(
+          (p) =>
+            p.ext >= f.x0 && p.ext <= f.x1 &&
+            p.tds >= f.y0 && p.tds <= f.y1 &&
+            p.tds * prof.ratio >= f.x0 - 1e-6 &&
+            p.tds * prof.ratio <= f.x1 + 1e-6
+        ),
+        sweetspotDiagonalFraction(f) < 1 / 3,
+      ];
+    });
+  })(),
+  [[true, true, true], [true, true, true], [true, true, true], [true, true, true]]
+);
+
+// Whatever the profile and wherever the points land — inside the sweetspot or far
+// away from both it and the diagonal — none may fall outside the frame.
+check(
+  "every point of a series stays inside the frame for every profile",
+  (() => {
+    const series = [
+      { ext: 31, tds: 14, ratio: 2.2, kind: "espresso" },
+      { ext: 2.2, tds: 0.66, ratio: 3.33, kind: "espresso" },
+      ESPRESSO_POINT,
+    ];
+    return h.ESPRESSO_PROFILES.map((prof) => {
+      const f = h.controlFrame(series, null, prof);
+      return series.every(
+        (p) =>
+          p.ext >= f.x0 && p.ext <= f.x1 &&
+          p.tds >= f.y0 && p.tds <= f.y1 &&
+          p.tds * prof.ratio >= f.x0 - 1e-6 &&
+          p.tds * prof.ratio <= f.x1 + 1e-6
+      );
+    });
+  })(),
+  [true, true, true]
+);
+
+check(
+  "the control card picks the profile from filter_standard and passes it to controlFrame",
+  (() => {
+    const src = fs.readFileSync(CARD, "utf8");
+    const from = src.indexOf("  _render() {", src.indexOf("class DifluidControlCard"));
+    const body = src.slice(from, src.indexOf("\n  }", from));
+    return [
+      /selectProfile\(plottable, this\._config\.filter_standard\)/.test(body),
+      /controlFrame\(plottable, this\._config\.box, profile\)/.test(body),
+    ];
+  })(),
+  [true, true]
+);
+
+const controlSetConfigFn = loadMethod(
+  "setConfig(config)",
+  {
+    FILTER_STANDARDS: h.FILTER_STANDARDS,
+    DEFAULT_FILTER_STANDARD: h.DEFAULT_FILTER_STANDARD,
+  },
+  "class DifluidControlCard"
+);
+const controlRefused = (config) => {
+  try {
+    controlSetConfigFn.call({}, config);
+    return false;
+  } catch (e) {
+    return true;
+  }
+};
+check(
+  "the control card accepts a known filter standard and refuses a misspelled one",
+  [
+    controlRefused({ device: SCALE, filter_standard: "scaa" }),
+    controlRefused({ device: SCALE, filter_standard: "nca" }),
+    controlRefused({ device: SCALE, filter_standard: "v60" }),
+    controlRefused({ device: SCALE }),
+    controlRefused({ device: SCALE, box: [18, 22, 1, 2], filter_standard: "scae" }),
+  ],
+  [false, false, true, false, false]
+);
+
+check(
+  "the card editor offers a menu for filter_standard",
+  (() => {
+    const options = h.filterStandardOptions();
+    return [
+      Boolean(h.EDITOR_LABELS.filter_standard),
+      options.map((o) => o.value),
+      options.every((o) => /TDS \d\.\d\d–\d\.\d\d$/.test(o.label)),
+      options[0].label,
+    ];
+  })(),
+  [
+    true,
+    ["sca_new", "scaa", "sca", "scae", "nca"],
+    true,
+    "SCA (NEW) — TDS 1.15–1.45",
+  ]
+);
+
+check(
+  "the editor's schema includes the filter_standard select",
+  (() => {
+    const src = fs.readFileSync(CARD, "utf8");
+    const from = src.indexOf("class DifluidCardEditor");
+    const body = src.slice(from, src.indexOf("\nclass ", from + 10));
+    return [
+      /name: "filter_standard"/.test(body),
+      /options: filterStandardOptions\(\)/.test(body),
+      /filter_standard: this\._config\.filter_standard \|\| DEFAULT_FILTER_STANDARD/.test(body),
+    ];
+  })(),
+  [true, true, true]
 );
 
 // ── the legend under the chart ───────────────────────────────────────────────────

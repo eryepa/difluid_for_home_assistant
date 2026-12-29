@@ -43,6 +43,13 @@ const SECTION_LABELS = {
   diagnostic: "Diagnostic",
 };
 
+const EDITOR_LABELS = {
+  device: "DiFluid device",
+  title: "Title (optional)",
+  sections: "Sections (all of them if none is picked)",
+  filter_standard: "Filter standard (TDS range)",
+};
+
 const POUR_TAIL_SECONDS = 4;
 const POUR_TAIL_MARGIN_MS = 200;
 const POUR_LEAD_SECONDS = 2;
@@ -163,6 +170,62 @@ const CONTROL_FRAMES = {
 
 const ESPRESSO_TDS = 3;
 
+/**
+ * Drink profiles, matching the DiFluid app's control chart.
+ *
+ * Every profile has EXT 18-22 and its own TDS range, and the sweetspot is that
+ * rectangle — not a share of the frame.  The ratio diagonal is the one through the
+ * sweetspot centre: cx = 20, cy = the middle of the TDS range, r = cx / cy.
+ */
+const CONTROL_EXT = [18, 22];
+
+// Plot geometry of the control card, shared with the frame maths so that "the
+// sweetspot spans a third of the diagonal" is measured in the pixels actually drawn.
+const CONTROL_LAYOUT = { W: 520, H: 380, padL: 38, padR: 40, padT: 16, padB: 30 };
+const CONTROL_PLOT_W = CONTROL_LAYOUT.W - CONTROL_LAYOUT.padL - CONTROL_LAYOUT.padR;
+const CONTROL_PLOT_H = CONTROL_LAYOUT.H - CONTROL_LAYOUT.padT - CONTROL_LAYOUT.padB;
+
+const FILTER_STANDARDS = {
+  sca_new: { label: "SCA (NEW)", tds: [1.15, 1.45] },
+  scaa:    { label: "SCAA",      tds: [1.15, 1.35] },
+  sca:     { label: "SCA",       tds: [1.15, 1.55] },
+  scae:    { label: "SCAE",      tds: [1.20, 1.45] },
+  nca:     { label: "NCA",       tds: [1.30, 1.55] },
+};
+
+const DEFAULT_FILTER_STANDARD = "sca_new";
+
+const filterStandardOptions = () =>
+  Object.entries(FILTER_STANDARDS).map(([value, spec]) => ({
+    value,
+    label: `${spec.label} — TDS ${spec.tds[0].toFixed(2)}–${spec.tds[1].toFixed(2)}`,
+  }));
+
+const drinkProfile = (name, label, tdsLo, tdsHi) => {
+  const [extLo, extHi] = CONTROL_EXT;
+  const box = [extLo, extHi, tdsLo, tdsHi];
+  const cx = (extLo + extHi) / 2;
+  const cy = (tdsLo + tdsHi) / 2;
+  return { name, label, ratio: cx / cy, box };
+};
+
+const ESPRESSO_PROFILES = [
+  drinkProfile("ristretto", "Ristretto", 12, 18),
+  drinkProfile("espresso", "Espresso", 8, 12),
+  drinkProfile("lungo", "Lungo", 5, 8),
+];
+
+const filterProfile = (standard = DEFAULT_FILTER_STANDARD) => {
+  const key = Object.prototype.hasOwnProperty.call(FILTER_STANDARDS, standard)
+    ? standard
+    : DEFAULT_FILTER_STANDARD;
+  const spec = FILTER_STANDARDS[key];
+  const profile = drinkProfile(
+    "filter", `Filter — ${spec.label}`, spec.tds[0], spec.tds[1]
+  );
+  return { ...profile, standard: key };
+};
+
 const pointKind = (p) => {
   if (!p) return "espresso";
   if (p.kind === "filter" || p.kind === "espresso") return p.kind;
@@ -177,21 +240,66 @@ const kindPoints = (points) => {
 
 const CONTROL_RATIO_SPREAD = [0.75, 0.875, 1, 1.125, 1.25];
 
+/** The ratio of a point: yield/dose when stored, else EXT/TDS. */
+const pointRatio = (p) => {
+  if (!p || !Number.isFinite(p.ext) || !Number.isFinite(p.tds)) return null;
+  if (Number.isFinite(p.ratio) && p.ratio > 0) return p.ratio;
+  if (p.tds > 0) {
+    const q = p.ext / p.tds;
+    if (Number.isFinite(q) && q > 0) return q;
+  }
+  return null;
+};
+
+// Ratios are scale factors, so "nearest" is measured on a log scale: 1:2 is as far
+// from 1:1.33 as 1:3 is from 1:2, while an absolute difference would call 1:2.5
+// espresso even though it sits closer to lungo.
+const nearestEspressoProfile = (ratio) => {
+  let best = ESPRESSO_PROFILES[1];
+  let bestDistance = Infinity;
+  for (const profile of ESPRESSO_PROFILES) {
+    const distance = Math.abs(Math.log(ratio / profile.ratio));
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = profile;
+    }
+  }
+  return best;
+};
+
+/**
+ * The profile the chart should be drawn for: filter with the chosen standard, or the
+ * espresso style whose ratio diagonal is nearest the newest valid point's.
+ */
+const selectProfile = (points, filterStandard = DEFAULT_FILTER_STANDARD) => {
+  const last = points.length ? points[points.length - 1] : null;
+  if (last && pointKind(last) === "filter") {
+    return filterProfile(filterStandard);
+  }
+  for (let i = points.length - 1; i >= 0; i--) {
+    const ratio = pointRatio(points[i]);
+    if (ratio !== null) return nearestEspressoProfile(ratio);
+  }
+  return ESPRESSO_PROFILES[1];
+};
+
 /**
  * The frame to draw, widened if need be so that no measured brew falls off it.
  *
- * The chart is centred on the ratio of the current brew: the sweetspot sits at the
- * centre, the diagonal of that ratio runs corner to corner through it, and the frame
- * grows symmetrically so the coffee point is always on the chart as well.  A point
- * outside the axes is the one worth seeing — it is the shot that went wrong — so the
- * frame gives way rather than the data.
+ * The chart is built around a drink profile: its sweetspot is an absolute rectangle
+ * (EXT 18-22 and the profile's TDS range), the profile's ratio diagonal runs from the
+ * bottom-left to the top-right through the sweetspot centre, and the frame is
+ * symmetric about that centre.  The frame is sized so the sweetspot occupies a third
+ * of the plot's diagonal in pixels, and grows symmetrically when a measured point
+ * would fall off it.  A point outside the axes is the one worth seeing — it is the
+ * shot that went wrong — so the frame gives way rather than the data.
  */
-const controlFrame = (points, override) => {
+const controlFrame = (points, override, profile) => {
   const last = points.length ? points[points.length - 1] : null;
-  const base = { ...(last && pointKind(last) === "filter"
-    ? CONTROL_FRAMES.filter
-    : CONTROL_FRAMES.espresso) };
   if (override && override.length === 4) {
+    const base = { ...(last && pointKind(last) === "filter"
+      ? CONTROL_FRAMES.filter
+      : CONTROL_FRAMES.espresso) };
     base.box = override.slice();
     for (const p of points) {
       if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
@@ -203,35 +311,22 @@ const controlFrame = (points, override) => {
     return base;
   }
 
-  let r = null;
-  for (let i = points.length - 1; i >= 0 && r === null; i--) {
-    const p = points[i];
-    if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
-    if (Number.isFinite(p.ratio) && p.ratio > 0) {
-      r = p.ratio;
-    } else if (p.tds > 0) {
-      const q = p.ext / p.tds;
-      if (Number.isFinite(q) && q > 0) r = q;
-    }
-  }
+  const prof = profile || selectProfile(points);
+  const r = prof.ratio;
+  const box = prof.box.slice();
+  const cx = (box[0] + box[1]) / 2;
+  const boxW = Math.abs(box[1] - box[0]);
+  const boxH = Math.abs(box[3] - box[2]);
 
-  if (r === null) {
-    for (const p of points) {
-      if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
-      base.x0 = Math.min(base.x0, Math.floor(p.ext - 1));
-      base.x1 = Math.max(base.x1, Math.ceil(p.ext + 1));
-      base.y0 = Math.min(base.y0, p.tds - (base.y1 - base.y0) * 0.08);
-      base.y1 = Math.max(base.y1, p.tds + (base.y1 - base.y0) * 0.08);
-    }
-    return base;
-  }
+  // The sweetspot spans a third of the plot's diagonal in pixels.  The frame's data
+  // width is 2*half and its height 2*half/r, so the box's pixel diagonal is
+  // sqrt((boxW*iW/(2*half))² + (boxH*r*iH/(2*half))²); equating it to D/3 gives:
+  const sweetspotHalf =
+    (1.5 * Math.hypot(boxW * CONTROL_PLOT_W, boxH * r * CONTROL_PLOT_H)) /
+    Math.hypot(CONTROL_PLOT_W, CONTROL_PLOT_H);
 
-  const [bx0, bx1] = base.box;
-  const cx = (bx0 + bx1) / 2;
-  const cy = cx / r;
-
-  let minX = Math.min(bx0, bx1);
-  let maxX = Math.max(bx0, bx1);
+  let minX = Math.min(box[0], box[1], box[2] * r, box[3] * r);
+  let maxX = Math.max(box[0], box[1], box[2] * r, box[3] * r);
   for (const p of points) {
     if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
     const reflectedX = p.tds * r;
@@ -239,23 +334,22 @@ const controlFrame = (points, override) => {
     maxX = Math.max(maxX, p.ext, reflectedX);
   }
   const margin = Math.max(1, 0.05 * (maxX - minX));
-  const half = Math.max(6, (cx - minX) + margin, (maxX - cx) + margin);
+  const half = Math.max(
+    sweetspotHalf,
+    (cx - minX) + margin,
+    (maxX - cx) + margin
+  );
   const x0 = cx - half;
   const x1 = cx + half;
   const y0 = x0 / r;
   const y1 = x1 / r;
-  const box = [
-    cx - (x1 - x0) / 6,
-    cx + (x1 - x0) / 6,
-    cy - (y1 - y0) / 6,
-    cy + (y1 - y0) / 6,
-  ];
   return {
     x0,
     x1,
     y0,
     y1,
     box,
+    profile: prof,
     ratios: CONTROL_RATIO_SPREAD.map((k) => k * r),
   };
 };
@@ -849,12 +943,6 @@ class DifluidCard extends HTMLElement {
 }
 
 
-const EDITOR_LABELS = {
-  device: "DiFluid device",
-  title: "Title (optional)",
-  sections: "Sections (all of them if none is picked)",
-};
-
 class DifluidCardEditor extends HTMLElement {
   setConfig(config) {
     this._config = { ...config };
@@ -894,8 +982,20 @@ class DifluidCardEditor extends HTMLElement {
           },
         },
       },
+      {
+        name: "filter_standard",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: filterStandardOptions(),
+          },
+        },
+      },
     ];
-    this._form.data = this._config;
+    this._form.data = {
+      ...this._config,
+      filter_standard: this._config.filter_standard || DEFAULT_FILTER_STANDARD,
+    };
   }
 }
 
@@ -1219,6 +1319,15 @@ class DifluidControlCard extends HTMLElement {
     if (config.box && (!Array.isArray(config.box) || config.box.length !== 4)) {
       throw new Error("box must be [ext_low, ext_high, tds_low, tds_high]");
     }
+    if (
+      config.filter_standard !== undefined &&
+      !Object.prototype.hasOwnProperty.call(FILTER_STANDARDS, config.filter_standard)
+    ) {
+      throw new Error(
+        `unknown filter_standard ${config.filter_standard} — pick from: ` +
+        Object.keys(FILTER_STANDARDS).join(", ")
+      );
+    }
     this._config = config;
   }
 
@@ -1304,10 +1413,10 @@ class DifluidControlCard extends HTMLElement {
       return;
     }
 
-    const f = controlFrame(plottable, this._config.box);
-    const W = 520, H = 380;
-    const padL = 38, padR = 40, padT = 16, padB = 30;
-    const iW = W - padL - padR, iH = H - padT - padB;
+    const profile = selectProfile(plottable, this._config.filter_standard);
+    const f = controlFrame(plottable, this._config.box, profile);
+    const { W, H, padL, padR, padT, padB } = CONTROL_LAYOUT;
+    const iW = CONTROL_PLOT_W, iH = CONTROL_PLOT_H;
 
     const X = (ext) => padL + ((ext - f.x0) / (f.x1 - f.x0)) * iW;
     const Y = (tds) => padT + iH - ((tds - f.y0) / (f.y1 - f.y0)) * iH;
