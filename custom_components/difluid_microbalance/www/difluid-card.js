@@ -287,12 +287,14 @@ const selectProfile = (points, filterStandard = DEFAULT_FILTER_STANDARD) => {
  * The frame to draw, widened if need be so that no measured brew falls off it.
  *
  * The chart is built around a drink profile: its sweetspot is an absolute rectangle
- * (EXT 18-22 and the profile's TDS range), the profile's ratio diagonal runs from the
- * bottom-left to the top-right through the sweetspot centre, and the frame is
- * symmetric about that centre.  The frame is sized so the sweetspot occupies a third
- * of the plot's diagonal in pixels, and grows symmetrically when a measured point
- * would fall off it.  A point outside the axes is the one worth seeing — it is the
- * shot that went wrong — so the frame gives way rather than the data.
+ * (EXT 18-22 and the profile's TDS range), the profile's ratio diagonal (y = x / r)
+ * passes through the frame centre and the sweetspot centre, and the frame is
+ * symmetric about that centre.  At rest the sweetspot takes a third of the plot's
+ * width and a third of its height — a horizontal rectangle in pixels, 442/334 — and
+ * the frame grows by the same factor on both axes when a point would fall off, so
+ * that proportion holds at every zoom.  A point outside the axes is the one worth
+ * seeing — it is the shot that went wrong — so the frame gives way rather than the
+ * data.
  */
 const controlFrame = (points, override, profile) => {
   const last = points.length ? points[points.length - 1] : null;
@@ -315,34 +317,42 @@ const controlFrame = (points, override, profile) => {
   const r = prof.ratio;
   const box = prof.box.slice();
   const cx = (box[0] + box[1]) / 2;
+  const cy = (box[2] + box[3]) / 2;
   const boxW = Math.abs(box[1] - box[0]);
   const boxH = Math.abs(box[3] - box[2]);
+  const baseHalfX = 1.5 * boxW;
+  const baseHalfY = 1.5 * boxH;
 
-  // The sweetspot spans a third of the plot's diagonal in pixels.  The frame's data
-  // width is 2*half and its height 2*half/r, so the box's pixel diagonal is
-  // sqrt((boxW*iW/(2*half))² + (boxH*r*iH/(2*half))²); equating it to D/3 gives:
-  const sweetspotHalf =
-    (1.5 * Math.hypot(boxW * CONTROL_PLOT_W, boxH * r * CONTROL_PLOT_H)) /
-    Math.hypot(CONTROL_PLOT_W, CONTROL_PLOT_H);
-
-  let minX = Math.min(box[0], box[1], box[2] * r, box[3] * r);
-  let maxX = Math.max(box[0], box[1], box[2] * r, box[3] * r);
+  let minX = Math.min(box[0], box[1]);
+  let maxX = Math.max(box[0], box[1]);
+  let minY = Math.min(box[2], box[3]);
+  let maxY = Math.max(box[2], box[3]);
   for (const p of points) {
     if (!Number.isFinite(p.ext) || !Number.isFinite(p.tds)) continue;
-    const reflectedX = p.tds * r;
-    minX = Math.min(minX, p.ext, reflectedX);
-    maxX = Math.max(maxX, p.ext, reflectedX);
+    minX = Math.min(minX, p.ext);
+    maxX = Math.max(maxX, p.ext);
+    minY = Math.min(minY, p.tds);
+    maxY = Math.max(maxY, p.tds);
   }
-  const margin = Math.max(1, 0.05 * (maxX - minX));
-  const half = Math.max(
-    sweetspotHalf,
-    (cx - minX) + margin,
-    (maxX - cx) + margin
+  const marginX = Math.max(1, 0.05 * (maxX - minX));
+  const marginY = Math.max(0.1 * boxH, 0.05 * (maxY - minY));
+  const kx = Math.max(
+    1,
+    (cx - minX + marginX) / baseHalfX,
+    (maxX - cx + marginX) / baseHalfX
   );
-  const x0 = cx - half;
-  const x1 = cx + half;
-  const y0 = x0 / r;
-  const y1 = x1 / r;
+  const ky = Math.max(
+    1,
+    (cy - minY + marginY) / baseHalfY,
+    (maxY - cy + marginY) / baseHalfY
+  );
+  const k = Math.max(kx, ky);
+  const halfX = baseHalfX * k;
+  const halfY = baseHalfY * k;
+  const x0 = cx - halfX;
+  const x1 = cx + halfX;
+  const y0 = cy - halfY;
+  const y1 = cy + halfY;
   return {
     x0,
     x1,

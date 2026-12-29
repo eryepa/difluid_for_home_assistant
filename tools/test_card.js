@@ -871,8 +871,8 @@ check(
 );
 
 // Each profile's sweetspot is its own absolute rectangle (not a share of the frame),
-// the frame is symmetric about that centre, and the profile's diagonal runs from the
-// bottom-left corner to the top-right through the sweetspot centre.
+// the frame is symmetric about that centre, the diagonal passes through both centres,
+// and at rest the sweetspot takes a third of the plot's width, height and diagonal.
 for (const [label, prof, point] of [
   ["ristretto", ristrettoProfile, { kind: "espresso", ext: 20, tds: 15, ratio: 1.33 }],
   ["espresso", espressoProfile, ESPRESSO_POINT],
@@ -892,15 +892,15 @@ for (const [label, prof, point] of [
         f.box.join(",") === prof.box.join(","),
         near6(fx, cx) && near6(fy, cy),
         near6(cx / cy, prof.ratio),
-        near6(f.x0 / f.y0, prof.ratio),
-        near6(f.x1 / f.y1, prof.ratio),
+        near6(f.box[1] - f.box[0], (f.x1 - f.x0) / 3),
+        near6(f.box[3] - f.box[2], (f.y1 - f.y0) / 3),
         near6(f.ratios[2], prof.ratio),
         near6(f.ratios[0], prof.ratio * 0.75) &&
           near6(f.ratios[4], prof.ratio * 1.25),
         point.ext >= f.x0 && point.ext <= f.x1 &&
           point.tds >= f.y0 && point.tds <= f.y1,
-        seg !== null && near6(seg.from.ext, f.x0) && near6(seg.from.tds, f.y0) &&
-          near6(seg.to.ext, f.x1) && near6(seg.to.tds, f.y1),
+        seg !== null && seg.from.ext <= cx && seg.to.ext >= cx &&
+          near6(cx / prof.ratio, cy),
       ];
     })(),
     [true, true, true, true, true, true, true, true, true, true]
@@ -949,15 +949,18 @@ check(
   [true, true]
 );
 
-// The sweetspot fills a third of the plot's diagonal, measured in the pixels the
-// card actually draws (442 x 334 inside the 520 x 380 viewBox).  For a point inside
-// the base frame nothing widens it, so the fraction is exactly 1/3.
+// The sweetspot fills a third of the plot's width, height and diagonal, measured in
+// the pixels the card actually draws (442 x 334 inside the 520 x 380 viewBox).  For a
+// point inside the base frame nothing widens it, and the sweetspot is a horizontal
+// rectangle: its pixel proportion is the plot's own, 442/334.
+const boxPixelWidth = (f) =>
+  ((f.box[1] - f.box[0]) / (f.x1 - f.x0)) * h.CONTROL_PLOT_W;
+const boxPixelHeight = (f) =>
+  ((f.box[3] - f.box[2]) / (f.y1 - f.y0)) * h.CONTROL_PLOT_H;
 const PLOT_DIAG = Math.hypot(h.CONTROL_PLOT_W, h.CONTROL_PLOT_H);
 const sweetspotDiagonalFraction = (f) => {
-  const boxW = f.box[1] - f.box[0];
-  const boxH = f.box[3] - f.box[2];
-  const dx = (boxW / (f.x1 - f.x0)) * h.CONTROL_PLOT_W;
-  const dy = (boxH / (f.y1 - f.y0)) * h.CONTROL_PLOT_H;
+  const dx = boxPixelWidth(f);
+  const dy = boxPixelHeight(f);
   return Math.hypot(dx, dy) / PLOT_DIAG;
 };
 
@@ -973,18 +976,28 @@ const DIAGONAL_CASES = [
 ];
 
 check(
-  "the sweetspot spans exactly a third of the plot's diagonal",
+  "the sweetspot spans a third of the plot's width, height and diagonal",
   DIAGONAL_CASES.map(([label, prof, point]) => {
     const f = h.controlFrame([point], null, prof);
-    return [label, near6(sweetspotDiagonalFraction(f), 1 / 3)];
+    const pixelW = boxPixelWidth(f);
+    const pixelH = boxPixelHeight(f);
+    return [
+      label,
+      near6(f.box[1] - f.box[0], (f.x1 - f.x0) / 3),
+      near6(f.box[3] - f.box[2], (f.y1 - f.y0) / 3),
+      near6(sweetspotDiagonalFraction(f), 1 / 3),
+      pixelW > pixelH &&
+        near6(pixelW / pixelH, h.CONTROL_PLOT_W / h.CONTROL_PLOT_H),
+    ];
   }),
-  DIAGONAL_CASES.map(([label]) => [label, true])
+  DIAGONAL_CASES.map(([label]) => [label, true, true, true, true])
 );
 
-// A point far outside the sweetspot still cannot leave the chart: the frame gives way
-// symmetrically, so the sweetspot then takes less than a third of the diagonal.
+// A point far outside the sweetspot still cannot leave the chart: the frame grows by
+// the same factor on both axes, so the sweetspot shrinks proportionally but stays a
+// horizontal rectangle with the plot's pixel proportion.
 check(
-  "points far outside the sweetspot widen the frame and still stay inside it",
+  "points far outside the sweetspot widen both axes by the same factor",
   (() => {
     const outliers = [
       { ext: 31, tds: 14, ratio: 2.2, kind: "espresso" },
@@ -998,25 +1011,37 @@ check(
       const mid = { kind, ext: 20, tds: (prof.box[2] + prof.box[3]) / 2 };
       const inside = h.controlFrame([mid], null, prof);
       const f = h.controlFrame(outliers, null, prof);
+      const boxW = f.box[1] - f.box[0];
+      const boxH = f.box[3] - f.box[2];
+      const kx = ((f.x1 - f.x0) / 2) / (1.5 * boxW);
+      const ky = ((f.y1 - f.y0) / 2) / (1.5 * boxH);
+      const pixelW = boxPixelWidth(f);
+      const pixelH = boxPixelHeight(f);
       return [
         f.x0 < inside.x0 && f.x1 > inside.x1 &&
           f.y0 < inside.y0 && f.y1 > inside.y1,
+        kx > 1 && near6(kx, ky),
         outliers.every(
           (p) =>
             p.ext >= f.x0 && p.ext <= f.x1 &&
-            p.tds >= f.y0 && p.tds <= f.y1 &&
-            p.tds * prof.ratio >= f.x0 - 1e-6 &&
-            p.tds * prof.ratio <= f.x1 + 1e-6
+            p.tds >= f.y0 && p.tds <= f.y1
         ),
-        sweetspotDiagonalFraction(f) < 1 / 3,
+        pixelW > pixelH &&
+          near6(pixelW / pixelH, h.CONTROL_PLOT_W / h.CONTROL_PLOT_H),
+        near6(sweetspotDiagonalFraction(f), 1 / (3 * kx)),
       ];
     });
   })(),
-  [[true, true, true], [true, true, true], [true, true, true], [true, true, true]]
+  [
+    [true, true, true, true, true],
+    [true, true, true, true, true],
+    [true, true, true, true, true],
+    [true, true, true, true, true],
+  ]
 );
 
 // Whatever the profile and wherever the points land — inside the sweetspot or far
-// away from both it and the diagonal — none may fall outside the frame.
+// away from it — none may fall outside the frame.
 check(
   "every point of a series stays inside the frame for every profile",
   (() => {
@@ -1030,9 +1055,7 @@ check(
       return series.every(
         (p) =>
           p.ext >= f.x0 && p.ext <= f.x1 &&
-          p.tds >= f.y0 && p.tds <= f.y1 &&
-          p.tds * prof.ratio >= f.x0 - 1e-6 &&
-          p.tds * prof.ratio <= f.x1 + 1e-6
+          p.tds >= f.y0 && p.tds <= f.y1
       );
     });
   })(),
